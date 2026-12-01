@@ -65,7 +65,16 @@ public enum TextPreviewDecoder {
     }
 
     static func lineCount(_ text: String) -> Int {
-        text.isEmpty ? 0 : text.split(separator: "\n", omittingEmptySubsequences: false).count
+        var text = text
+        return text.withUTF8 { bytes in
+            guard let first = bytes.first else { return 0 }
+            // Swift Character treats CRLF as one grapheme, so only a standalone LF splits a line.
+            var lines = first == 0x0A ? 2 : 1
+            for index in 1..<bytes.count {
+                if bytes[index] == 0x0A && bytes[index - 1] != 0x0D { lines += 1 }
+            }
+            return lines
+        }
     }
 }
 

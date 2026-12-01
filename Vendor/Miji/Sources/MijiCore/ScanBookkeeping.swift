@@ -28,6 +28,33 @@ public final class FileIDSet {
     }
 }
 
+/// Exact paths and whole subtrees that a scan must leave to another pass.
+struct ScanPathProtection {
+    private var paths: Set<Substring> = []
+    var isEmpty: Bool { paths.isEmpty }
+    var protectsRoot: Bool { paths.contains("") }
+
+    mutating func insert(_ path: String) {
+        paths.insert(path[...])
+    }
+
+    func contains(_ path: String) -> Bool {
+        guard !paths.isEmpty else { return false }
+        var candidate = path[...]
+        while true {
+            if paths.contains(candidate) { return true }
+            guard let slash = candidate.lastIndex(of: "/") else { return false }
+            candidate = candidate[..<slash]
+        }
+    }
+}
+
+struct ScanPrunePage {
+    var after: String?
+    var finished = false
+    var removed = 0
+}
+
 /// What a scan batch actually wrote. Unchanged rows cost a lookup, not a write.
 public struct ScanWriteStatistics: Equatable, Sendable {
     public var inserted = 0

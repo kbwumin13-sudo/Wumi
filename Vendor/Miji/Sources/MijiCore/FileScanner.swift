@@ -125,7 +125,8 @@ final class FileScanSession {
     private let seen:FileIDSet
     // A concurrent scope owns reconciliation of these rows. Its newly inserted
     // IDs may be outside the whole scan's already enumerated directories.
-    private var reconciledScopes = Set<String>()
+    private var protection = ScanPathProtection()
+    private var pruneAfter: String?
     private(set) var checkpoint: FileScanCheckpoint
     private(set) var finished = false
     private(set) var writes = ScanWriteStatistics()
@@ -147,7 +148,7 @@ final class FileScanSession {
     }
     func preserveReconciledScope(_ scope: String) {
         guard !scope.isEmpty, IndexRelativePath.validated(scope) else { return }
-        reconciledScopes.insert(scope)
+        protection.insert(scope)
     }
     private func relative(_ url: URL) -> String? {
         let path=url.standardizedFileURL.path, prefix=root.path == "/" ? "/" : root.path+"/"
@@ -157,7 +158,9 @@ final class FileScanSession {
         return IndexRelativePath.validated(value) ? value : nil
     }
     private func recordFailure(_ url: URL, _ error: Error) {
-        checkpoint.preservingPaths.insert(relative(url) ?? checkpoint.scope)
+        let path = relative(url) ?? checkpoint.scope
+        checkpoint.preservingPaths.insert(path)
+        protection.insert(path)
         if checkpoint.errors.count < 8 {checkpoint.errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")}
     }
     private func excludedPath(_ url: URL, relative: String) -> Bool {
@@ -252,14 +255,23 @@ final class FileScanSession {
         rootAvailable=root.enabled && root.isOnline && root.path == checkpoint.rootPath
         let reachedEnd=checkpoint.started && checkpoint.currentDirectory == nil && checkpoint.directories.isEmpty
             && !cancelled() && rootAvailable
-        if reachedEnd {
-            if checkpoint.scope.isEmpty {
-                pruned=try database.finishScan(rootID:root.id,seen:seen,preservingPaths:Array(checkpoint.preservingPaths.union(reconciledScopes)))
-                if checkpoint.errors.isEmpty {root.lastScan=Date()}
-            } else {
-                pruned=try database.finishIncrementalScan(rootID:root.id,relativePath:checkpoint.scope,seen:seen,preservingPaths:Array(checkpoint.preservingPaths.union(reconciledScopes)))
+        if reachedEnd && maximumItems > 0 {
+            let scope = checkpoint.scope.isEmpty ? nil : checkpoint.scope
+            // An exact-file scan can confirm its own row in the same turn that
+            // visited it, even when the caller allotted only one item.
+            let remaining = maximumItems - visitedLastAdvance
+            var pruneBudget = scope == nil ? remaining : max(1, remaining)
+            while !finished && pruneBudget > 0 && !cancelled() && !shouldYield() {
+                let page = try database.pruneScanPage(rootID: root.id, scope: scope, after: pruneAfter, seen: seen,
+                                                      protection: protection, maximumDeletes: pruneBudget,
+                                                      shouldYield: shouldYield)
+                pruneAfter = page.after
+                pruned += page.removed
+                pruneBudget -= page.removed
+                visitedLastAdvance += min(page.removed, maximumItems - visitedLastAdvance)
+                finished = page.finished
             }
-            finished=true
+            if finished && scope == nil && checkpoint.errors.isEmpty { root.lastScan = Date() }
         }
         root.lastError=checkpoint.errors.isEmpty ? nil : checkpoint.errors.joined(separator:"\n")
         if root != beforeFinish {try saveRootPreservingScanDate()}

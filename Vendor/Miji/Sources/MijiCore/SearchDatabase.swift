@@ -300,58 +300,22 @@ public final class SearchDatabase: @unchecked Sendable {
     private func pruneUnseen(rootID: String, scope: String?, seen: FileIDSet, preservingPaths: [String]) throws -> Int {
         guard !preservingPaths.contains("") else { return 0 }
         if let scope { try Self.validateRelativePath(scope) }
-        for path in preservingPaths { try Self.validateRelativePath(path) }
+        var protection = ScanPathProtection()
+        for path in preservingPaths {
+            try Self.validateRelativePath(path)
+            protection.insert(path)
+        }
         return try synchronized {
             try transaction {
-                let rootRow = try prepare("SELECT payload FROM roots WHERE id=?")
-                defer { sqlite3_finalize(rootRow) }
-                try bind([.string(rootID)], to: rootRow)
-                guard try next(rootRow) else { return 0 }
-                var root = try decode(IndexedRoot.self, text(rootRow, 0))
-                sqlite3_reset(rootRow)
-                guard root.isOnline && root.enabled else { return 0 }
-                // Only read IDs here; unseen rows are normally few (deletions and
-                // protected subtrees), so their paths are fetched one by one. A scope is
-                // read as its own row plus its descendants' range: SQLite cannot use the
-                // path index for an OR of the two, and would read every row of the root.
-                var queries: [(String, [Value])] = []
-                if let scope {
-                    queries.append(("SELECT id FROM files WHERE root_id=? AND relative_path=?", [.string(rootID), .string(scope)]))
-                    queries.append(("SELECT id FROM files WHERE root_id=? AND relative_path>=? AND relative_path<?",
-                                    [.string(rootID), .string(scope + "/"), .string(scope + "0")]))
-                } else {
-                    queries.append(("SELECT id FROM files WHERE root_id=?", [.string(rootID)]))
-                }
-                var unseen: [Int64] = []
-                for (sql, values) in queries {
-                    let rows = try prepare(sql)
-                    defer { sqlite3_finalize(rows) }
-                    try bind(values, to: rows)
-                    while try next(rows) {
-                        let id = sqlite3_column_int64(rows, 0)
-                        if !seen.contains(id) { unseen.append(id) }
-                    }
-                }
-                let path = try prepare("SELECT relative_path FROM files WHERE id=?")
-                defer { sqlite3_finalize(path) }
-                let delete = try prepare("DELETE FROM files WHERE id=?")
-                defer { sqlite3_finalize(delete) }
+                guard var root = try enabledPruneRoot(rootID) else { return 0 }
+                var page = ScanPrunePage()
                 var removed = 0
-                for id in unseen {
-                    if !preservingPaths.isEmpty {
-                        sqlite3_reset(path)
-                        try bind([.integer(id)], to: path)
-                        guard try next(path) else { continue }
-                        let relative = text(path, 0)
-                        sqlite3_reset(path)
-                        if preservingPaths.contains(where: { relative == $0 || relative.hasPrefix($0 + "/") }) { continue }
-                    }
-                    sqlite3_reset(delete)
-                    try bind([.integer(id)], to: delete)
-                    try done(delete)
-                    removed += Int(sqlite3_changes(connection))
-                }
-                if scope == nil && preservingPaths.isEmpty {
+                repeat {
+                    page = try prunePage(rootID: rootID, scope: scope, after: page.after, seen: seen,
+                                         protection: protection, maximumDeletes: .max, shouldYield: { false })
+                    removed += page.removed
+                } while !page.finished
+                if scope == nil && protection.isEmpty {
                     root.lastScan = Date()
                     root.lastError = nil
                     try run("UPDATE roots SET payload=? WHERE id=?", [.string(try encode(root)), .string(rootID)])
@@ -359,6 +323,92 @@ public final class SearchDatabase: @unchecked Sendable {
                 return removed
             }
         }
+    }
+
+    func pruneScanPage(rootID: String, scope: String?, after: String?, seen: FileIDSet,
+                       protection: ScanPathProtection, maximumDeletes: Int,
+                       shouldYield: () -> Bool) throws -> ScanPrunePage {
+        if protection.protectsRoot { return ScanPrunePage(after: after, finished: true) }
+        return try synchronized {
+            try transaction {
+                guard try enabledPruneRoot(rootID) != nil else { return ScanPrunePage(after: after, finished: true) }
+                return try prunePage(rootID: rootID, scope: scope, after: after, seen: seen,
+                                     protection: protection, maximumDeletes: maximumDeletes, shouldYield: shouldYield)
+            }
+        }
+    }
+
+    private func enabledPruneRoot(_ id: String) throws -> IndexedRoot? {
+        let row = try prepare("SELECT payload FROM roots WHERE id=? AND online=1 AND enabled=1")
+        defer { sqlite3_finalize(row) }
+        try bind([.string(id)], to: row)
+        guard try next(row) else { return nil }
+        return try decode(IndexedRoot.self, text(row, 0))
+    }
+
+    private func prunePage(rootID: String, scope: String?, after: String?, seen: FileIDSet,
+                           protection: ScanPathProtection, maximumDeletes: Int,
+                           shouldYield: () -> Bool) throws -> ScanPrunePage {
+        let pageSize = 256
+        let rows = try pruneRows(rootID: rootID, scope: scope, after: after, limit: pageSize)
+        var page = ScanPrunePage(after: after)
+        var delete: OpaquePointer?
+        defer { sqlite3_finalize(delete) }
+        for (offset, row) in rows.enumerated() {
+            // One row can finish even if reading the page used the remaining time.
+            if offset > 0 && (page.removed >= maximumDeletes || shouldYield()) { return page }
+            if !seen.contains(row.id) && !protection.contains(row.path) {
+                if delete == nil { delete = try prepare("DELETE FROM files WHERE id=?") }
+                if let delete {
+                    sqlite3_reset(delete)
+                    try bind([.integer(row.id)], to: delete)
+                    try done(delete)
+                    page.removed += Int(sqlite3_changes(connection))
+                }
+            }
+            page.after = row.path
+        }
+        page.finished = rows.count < pageSize
+        return page
+    }
+
+    private func pruneRows(rootID: String, scope: String?, after: String?, limit: Int) throws -> [(id: Int64, path: String)] {
+        // Keyset paging uses the existing (root_id, relative_path) covering
+        // index. The scoped query includes the directory itself and only its
+        // descendants, without sweeping similarly named siblings.
+        let select = "SELECT id,relative_path FROM files WHERE root_id=?"
+        let query: String
+        var values: [Value] = [.string(rootID)]
+        if let scope {
+            if let after, after != scope {
+                query = select + " AND relative_path>? AND relative_path<?"
+                values += [.string(after), .string(scope + "0")]
+            } else {
+                let descendants = select + " AND relative_path>=? AND relative_path<?"
+                if after == nil {
+                    query = select + " AND relative_path=? UNION ALL " + descendants
+                    values += [.string(scope), .string(rootID)]
+                } else {
+                    query = descendants
+                }
+                values += [.string(scope + "/"), .string(scope + "0")]
+            }
+        } else if let after {
+            query = select + " AND relative_path>?"
+            values.append(.string(after))
+        } else {
+            query = select
+        }
+
+        let statement = try prepare(query + " ORDER BY relative_path LIMIT ?")
+        defer { sqlite3_finalize(statement) }
+        try bind(values + [.integer(Int64(limit))], to: statement)
+        var rows: [(id: Int64, path: String)] = []
+        rows.reserveCapacity(limit)
+        while try next(statement) {
+            rows.append((sqlite3_column_int64(statement, 0), text(statement, 1)))
+        }
+        return rows
     }
 
     /// Prune only after enumeration reaches its end. Failed relative paths and

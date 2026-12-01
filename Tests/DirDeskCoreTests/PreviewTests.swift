@@ -14,6 +14,19 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(TextPreviewDecoder.decode(data: Data("a\nb\nc".utf8))?.lineCount, 3)
     }
 
+    func testLineCountsMatchCharacterSplittingAcrossEncodings() throws {
+        let fragments = ["", "\n", "\r", "\r\n", "\u{0000}", "\u{0085}", "\u{2028}", "中文", "👩‍💻", "e\u{301}"]
+        for left in fragments {
+            for right in fragments {
+                let text = left + right
+                let expected = text.isEmpty ? 0 : text.split(separator: "\n", omittingEmptySubsequences: false).count
+                XCTAssertEqual(TextPreviewDecoder.decode(data: Data(text.utf8))?.lineCount, expected)
+                let utf16 = Data([0xFE, 0xFF]) + (try XCTUnwrap(text.data(using: .utf16BigEndian)))
+                XCTAssertEqual(TextPreviewDecoder.decode(data: utf16)?.lineCount, expected)
+            }
+        }
+    }
+
     func testMarkdownBlocks() {
         let blocks = MarkdownBlockParser.parse("""
         # Title

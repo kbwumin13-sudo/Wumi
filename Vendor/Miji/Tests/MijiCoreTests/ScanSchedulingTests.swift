@@ -293,7 +293,7 @@ final class ScanSchedulingTests: XCTestCase {
         XCTAssertEqual(service.currentState.roots["new"]?.inFlight, [])
     }
 
-    func testManyYieldBoundariesKeepSeenRowsAndPruneOnlyAtCompletion() throws {
+    func testManyYieldBoundariesKeepSeenRowsAndPruneOnlyAfterTraversal() throws {
         let root=try savedRoot()
         let scanner=FileScanner(database:db)
         _ = try scanner.scan(root:root)
@@ -307,7 +307,9 @@ final class ScanSchedulingTests: XCTestCase {
             slices += 1
             if !session.finished {
                 XCTAssertFalse(result.complete)
-                XCTAssertTrue(try paths().contains("b.txt"),"yield 不能提前 prune")
+                if session.checkpoint.currentDirectory != nil || !session.checkpoint.directories.isEmpty {
+                    XCTAssertTrue(try paths().contains("b.txt"),"遍历结束前不能 prune")
+                }
                 XCTAssertNil(try db.roots().first?.lastError)
             }
             XCTAssertLessThan(slices,100)
@@ -317,6 +319,41 @@ final class ScanSchedulingTests: XCTestCase {
         XCTAssertFalse(try paths().contains("b.txt"))
         XCTAssertEqual(try id("a.txt"),retained)
         XCTAssertEqual(session.pruned,1)
+    }
+
+    func testPruneYieldsAtDeadlineAndResumesWithInterleavedChanges() throws {
+        let root = try savedRoot()
+        let scanner = FileScanner(database: db)
+        let stale = (0..<300).map { "z-stale-\($0).txt" }
+        for name in stale { try write(name, name) }
+        try write("zz-keep.txt", "body")
+        _ = try scanner.scan(root: root)
+        for name in stale + ["zz-keep.txt"] {
+            try FileManager.default.removeItem(at: source.appendingPathComponent(name))
+        }
+
+        let session = try scanner.session(root: root, relativePath: "", options: ScanOptions())
+        let initial = try session.advance(cancelled: { false }, shouldYield: {
+            session.checkpoint.started && session.checkpoint.currentDirectory == nil && session.checkpoint.directories.isEmpty
+        }, progress: { _ in })
+        XCTAssertFalse(initial.complete)
+        XCTAssertEqual(session.pruned, 0)
+        XCTAssertEqual(try paths().filter { stale.contains($0) }.count, stale.count)
+
+        _ = try session.advance(cancelled: { false }, maximumItems: 1, progress: { _ in })
+        XCTAssertFalse(session.finished)
+        XCTAssertEqual(session.pruned, 1)
+
+        session.preserveReconciledScope("zz-keep.txt")
+        let keptID = try id("zz-keep.txt")
+        try write("sub/after.txt", "new after traversal")
+        session.preserveReconciledScope("sub")
+        XCTAssertTrue(try scanner.scan(root: root, relativePath: "sub").complete)
+
+        XCTAssertTrue(try session.advance(cancelled: { false }, progress: { _ in }).complete)
+        XCTAssertEqual(session.pruned, stale.count)
+        XCTAssertEqual(try id("zz-keep.txt"), keptID)
+        XCTAssertEqual(try paths(), ["a.txt", "b.txt", "sub", "sub/after.txt", "sub/c.txt", "zz-keep.txt"])
     }
 
     func testWholePrunePreservesInterleavedScopeInsertAndScopePrunesDeletion() throws {
@@ -809,6 +846,127 @@ final class ScanSchedulingTests: XCTestCase {
         XCTAssertTrue(scheduler.runNext())
         XCTAssertTrue(try paths().contains("sub/resume.txt"))
         XCTAssertLessThan(try paths().count,10)
+    }
+
+    func testCheckpointAndDatabaseFailuresLeaveLocalWorkReplayable() throws {
+        let root=try savedRoot()
+        let arrival="arrival.txt"
+        try write(arrival,"new file")
+        let journal=directory.appendingPathComponent("checkpoint-retry.json")
+        let staging=journal.appendingPathExtension("tmp")
+        var state=IncrementalIndexState()
+        state.roots[root.id] = .init(path:root.path,cursor:1,pending:["a.txt","b.txt","sub/c.txt"])
+        try state.write(journal)
+        let cursor=FSEventsGetCurrentEventId()
+        XCTAssertGreaterThan(cursor,1)
+        let scheduler=ManualIndexScheduler()
+        var policy=scheduler.policy(clock:SliceClock(step:0));policy.metadataItems=2
+        func makeService() -> IndexService {
+            IndexService(database:db,extractor:{_,_ in ExtractedContent()},watchEvents:false,stateURL:journal,
+                         resources:{IndexResourceState()},scheduling:policy)
+        }
+        var prefs=IndexingPreferences();prefs.autoAddExternal=false;prefs.images=false;prefs.documents=false
+        var first:IndexService?=makeService()
+        first?.configure(prefs)
+        first?.receiveEvents([FileChangeEvent(path:source.appendingPathComponent(arrival).path,
+                                             flags:FileChangeEvent.exactFileFlag,id:cursor)])
+        try FileManager.default.createDirectory(at:staging,withIntermediateDirectories:false)
+        XCTAssertTrue(scheduler.runNext())
+        XCTAssertFalse(try paths().contains(arrival))
+        XCTAssertEqual(IncrementalIndexState.read(journal).roots[root.id]?.cursor,1)
+        try FileManager.default.removeItem(at:staging)
+
+        try db.execute("""
+            CREATE TEMP TRIGGER fail_arrival BEFORE INSERT ON files
+            WHEN NEW.relative_path='arrival.txt'
+            BEGIN SELECT RAISE(ABORT,'injected database failure'); END
+            """)
+        first?.requestIncrementalUpdate()
+        XCTAssertTrue(scheduler.runNext())
+        XCTAssertFalse(try paths().contains(arrival))
+        let durable=try Data(contentsOf:journal)
+        let claimed=IncrementalIndexState.read(journal).roots[root.id]
+        XCTAssertEqual(claimed?.cursor,cursor)
+        XCTAssertEqual(claimed?.priorityInFlight,arrival)
+        XCTAssertEqual(claimed?.inFlight,[arrival])
+
+        try db.execute("DROP TRIGGER fail_arrival")
+        first?.requestIncrementalUpdate()
+        XCTAssertTrue(scheduler.runNext())
+        XCTAssertTrue(try paths().contains(arrival))
+        XCTAssertEqual(try Data(contentsOf:journal),durable,"Durable work should cover committed and unstarted scopes")
+        first?.stop()
+        first=nil
+
+        let resumed=makeService()
+        defer {resumed.stopAndWait()}
+        resumed.configure(prefs)
+        for _ in 0..<10 where scheduler.runNext() {}
+        XCTAssertEqual(try paths(),["a.txt",arrival,"b.txt","sub/c.txt"])
+        let settled=IncrementalIndexState.read(journal).roots[root.id]
+        XCTAssertEqual(settled?.pending,[])
+        XCTAssertEqual(settled?.inFlight,[])
+        XCTAssertNil(settled?.priority)
+        XCTAssertNil(settled?.priorityInFlight)
+    }
+
+    func testIdleWatcherCursorAloneKeepsBatchedCheckpoint() throws {
+        let root=try savedRoot()
+        let journal=directory.appendingPathComponent("idle-cursor.json")
+        let ignored=source.appendingPathComponent("ignored.txt")
+        var state=IncrementalIndexState()
+        state.roots[root.id] = .init(path:root.path,cursor:1,pending:[])
+        try state.write(journal)
+        let scheduler=ManualIndexScheduler(),clock=SliceClock(step:0)
+        let service=IndexService(database:db,ignoredPaths:[ignored.path],extractor:{_,_ in ExtractedContent()},
+                                 watchEvents:false,stateURL:journal,resources:{IndexResourceState()},
+                                 scheduling:scheduler.policy(clock:clock))
+        defer {service.stopAndWait()}
+        var prefs=IndexingPreferences();prefs.autoAddExternal=false;prefs.images=false;prefs.documents=false
+        service.configure(prefs)
+        XCTAssertTrue(scheduler.runNext())
+
+        let cursor=FSEventsGetCurrentEventId()
+        XCTAssertGreaterThan(cursor,1)
+        service.receiveEvents([FileChangeEvent(path:ignored.path,flags:FileChangeEvent.exactFileFlag,id:cursor)])
+        service.requestIncrementalUpdate()
+        XCTAssertTrue(scheduler.runNext())
+        XCTAssertEqual(service.currentState.roots[root.id]?.cursor,cursor)
+        XCTAssertEqual(service.currentState.roots[root.id]?.pending,[])
+        XCTAssertEqual(IncrementalIndexState.read(journal).roots[root.id]?.cursor,1)
+        service.stopAndWait()
+        XCTAssertEqual(IncrementalIndexState.read(journal).roots[root.id]?.cursor,cursor)
+    }
+
+    func testIdleCheckpointFailureKeepsCompletedScopeReplayable() throws {
+        let root=try savedRoot()
+        let journal=directory.appendingPathComponent("idle-checkpoint.json")
+        let staging=journal.appendingPathExtension("tmp")
+        var state=IncrementalIndexState()
+        state.roots[root.id] = .init(path:root.path,cursor:FSEventsGetCurrentEventId(),pending:["b.txt"])
+        try state.write(journal)
+        try FileManager.default.createDirectory(at:staging,withIntermediateDirectories:false)
+        let scheduler=ManualIndexScheduler(),clock=SliceClock(step:0)
+        let service=IndexService(database:db,extractor:{_,_ in ExtractedContent()},watchEvents:false,stateURL:journal,
+                                 resources:{IndexResourceState()},scheduling:scheduler.policy(clock:clock))
+        defer {service.stopAndWait()}
+        var prefs=IndexingPreferences();prefs.autoAddExternal=false;prefs.images=false;prefs.documents=false
+        var phases:[String]=[]
+        service.onProgress={phases.append($0.phase)}
+        service.configure(prefs)
+        XCTAssertTrue(scheduler.runNext())
+        XCTAssertEqual(try paths(),["b.txt"])
+        XCTAssertEqual(IncrementalIndexState.read(journal).roots[root.id]?.pending,["b.txt"])
+        XCTAssertEqual(phases.last,"索引遇到问题")
+        XCTAssertFalse(phases.contains("索引已更新"))
+
+        try FileManager.default.removeItem(at:staging)
+        service.requestIncrementalUpdate()
+        XCTAssertTrue(scheduler.runNext())
+        let checkpoint=IncrementalIndexState.read(journal).roots[root.id]
+        XCTAssertEqual(checkpoint?.pending,[])
+        XCTAssertEqual(checkpoint?.inFlight,[])
+        XCTAssertEqual(try paths(),["b.txt"])
     }
 
     func testExactReplacementRestartsSuspendedDirectoryScope() throws {

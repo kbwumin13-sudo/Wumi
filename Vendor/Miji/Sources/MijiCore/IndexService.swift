@@ -95,6 +95,8 @@ public final class IndexService: @unchecked Sendable {
     private var debounce: DispatchWorkItem?
     private var persistWork: DispatchWorkItem?
     private var stateDirty = false
+    private var hasUncheckpointedScopes = false
+    private var hasUncheckpointedCompletion = false
     private var lastPersisted: Data?
     private var unfoldedPendingRoots = Set<String>()
     private let ignoredPaths: [String]
@@ -365,13 +367,15 @@ public final class IndexService: @unchecked Sendable {
             foldPending(rootID)
         }
         announceRequests()
-        let data=try state.encoded()
         stateDirty=true
+        let data=try state.encoded()
         if data != lastPersisted {
             try IncrementalIndexState.write(data,to:stateURL)
             lastPersisted=data
         }
         stateDirty=false
+        hasUncheckpointedScopes=false
+        hasUncheckpointedCompletion=false
     }
     /// Caller holds the lock. Only appending scopes can introduce overlap.
     private func enqueueScopes(_ paths: [String], rootID: String) {
@@ -382,8 +386,8 @@ public final class IndexService: @unchecked Sendable {
         guard unfoldedPendingRoots.remove(rootID) != nil else {return}
         state.foldPending(rootID)
     }
-    /// Caller holds the lock. Event checkpoints are written in batches: a crash
-    /// before the write replays those events from the older durable cursor.
+    /// Caller holds the lock. Batch inbox updates and progress through already
+    /// durable scopes. An older checkpoint replays pending scans and events.
     private func persistSoon() {
         stateDirty=true
         guard persistWork == nil else { return }
@@ -494,6 +498,7 @@ public final class IndexService: @unchecked Sendable {
                 }
             }
             for (id,paths) in scopes {enqueueScopes(paths,rootID:id)}
+            if !scopes.isEmpty {hasUncheckpointedScopes=true}
             for (id,paths) in priority {
                 // Keep the remaining paths in the regular inbox if the small
                 // priority queue fills during a bulk update.
@@ -604,14 +609,15 @@ public final class IndexService: @unchecked Sendable {
     }
     /// Claim one exact change before advancing a broad traversal. Also record
     /// it in inFlight so an older Wumi can still replay it after a downgrade.
-    private func nextPriorityScope(for root: IndexedRoot) throws -> String? {
+    private func nextPriorityScope(for root: IndexedRoot) -> String? {
         let candidate=locked {state.roots[root.id]?.priorityInFlight ?? state.roots[root.id]?.priority?.first}
         guard let path=candidate else {return nil}
         var info=stat()
         let absolute=URL(fileURLWithPath:root.path).appendingPathComponent(path).path
         let exact=lstat(absolute,&info) == 0 ? (info.st_mode & S_IFMT) != S_IFDIR : errno == ENOENT || errno == ENOTDIR
-        return try locked {
+        return locked {
             guard var entry=state.roots[root.id] else {return nil}
+            if exact && entry.priorityInFlight == path {return path}
             if !exact {
                 // The event became a directory or an unreadable path. Let
                 // the ordinary sliced scanner reconcile it.
@@ -625,7 +631,7 @@ public final class IndexService: @unchecked Sendable {
                     entry.pending.append(path)
                     unfoldedPendingRoots.insert(root.id)
                 }
-            } else if entry.priorityInFlight != path {
+            } else {
                 entry.priority?.removeAll { $0 == path }
                 entry.pending.removeAll { $0 == path }
                 // The exact event can replace a directory whose traversal
@@ -636,7 +642,7 @@ public final class IndexService: @unchecked Sendable {
             }
             if entry.priority?.isEmpty == true {entry.priority=nil}
             state.roots[root.id]=entry
-            try persistState()
+            persistSoon()
             return exact ? path : nil
         }
     }
@@ -652,19 +658,20 @@ public final class IndexService: @unchecked Sendable {
                 foldPending(root.id);announceRequests()
             }
             guard var entry=state.roots[root.id] else { return nil }
-            var changed=false
+            var startedFull=false
             let now=Date().timeIntervalSince1970
             if !entry.inFlight.contains(""), let full=entry.fullRescan,
                full.immediate || (!constrained && entry.lastFullScan.map { now-$0 >= fullRescanCooldown } ?? true) {
-                entry.fullRescan=nil;entry.runningFull=full;entry.inFlight.append("");changed=true
+                entry.fullRescan=nil;entry.runningFull=full;entry.inFlight.append("");startedFull=true
                 localTurn.insert(root.id)
                 log.notice("whole-root scan started for \(root.path, privacy: .public): \(full.reason, privacy: .public)")
             }
             if !entry.inFlight.contains(where:{ !$0.isEmpty && $0 != entry.priorityInFlight }), !entry.pending.isEmpty {
-                entry.inFlight.append(entry.pending.removeFirst());changed=true
+                entry.inFlight.append(entry.pending.removeFirst())
+                persistSoon()
             }
             state.roots[root.id]=entry
-            if changed { try persistState() }
+            if startedFull { try persistState() }
             let local=entry.inFlight.first { !$0.isEmpty && $0 != entry.priorityInFlight }
             if let local, !allowWhole || !entry.inFlight.contains("") || localTurn.contains(root.id) {
                 localTurn.remove(root.id)
@@ -888,6 +895,12 @@ public final class IndexService: @unchecked Sendable {
         let session:FileScanSession
         if let live=scanSessions[root.id]?[scope],!live.finished,live.matches(root:root,scope:scope,options:options) {session=live}
         else {
+            // Before scanning newly arrived scopes, put their event cursor and
+            // paths in the same durable checkpoint. Subsequent claims can
+            // replay from that checkpoint until we save their progress.
+            if !scope.isEmpty {
+                try locked { if hasUncheckpointedScopes { try persistState() } }
+            }
             guard let current=try database.indexedRoot(id:root.id) else {return 0}
             session=try FileScanner(database:database,ignoredPaths:ignoredPaths).session(root:current,relativePath:scope,options:options)
             scanSessions[root.id,default:[:]][scope]=session
@@ -910,7 +923,6 @@ public final class IndexService: @unchecked Sendable {
         let deferrable=whole && !(locked { state.roots[root.id]?.runningFull?.immediate } ?? true)
         let phase=whole ? "正在建立文件目录" : "正在更新文件目录", detail=whole ? root.name : scope
         emit(phase,detail,count:session.checkpoint.count,busy:true)
-        let change=IndexChange(rootID:root.id,relativePaths:[scope],fullRescan:whole)
         var announcedWrites=session.writes.inserted+session.writes.updated+session.writes.metadataWrites
         var announcedContentInvalidations=session.writes.contentInvalidations
         let initialWrites=session.writes
@@ -919,14 +931,19 @@ public final class IndexService: @unchecked Sendable {
             announcedContentInvalidations=session.writes.contentInvalidations
             onContentChange?()
         }
-        // A later scan error must not hide a preceding committed batch's invalidation.
+        let previousPruned=session.pruned
+        // Publish work committed by earlier batches even if a later page fails.
         defer {
             announceContentInvalidations()
             if session.writes.inserted != initialWrites.inserted || session.writes.updated != initialWrites.updated {
                 pendingLowerBounds=pendingLowerBounds.filter { $0.key.rootID != root.id }
             }
+            let committedWrites=session.writes.inserted+session.writes.updated+session.writes.metadataWrites
+            if committedWrites != announcedWrites || session.pruned != previousPruned {
+                let change=IndexChange(rootID:root.id,relativePaths:[scope],fullRescan:whole && session.finished)
+                autoreleasepool { self.onIndexChange?(change);self.onChange?() }
+            }
         }
-        let previousPruned=session.pruned
         let result=try session.advance(cancelled:{
             self.yielding || (deferrable && self.refreshResources(force:false).constrained)
         },shouldYield:{ self.scheduling.now() >= deadline },maximumItems:maximumItems) { count in
@@ -941,10 +958,6 @@ public final class IndexService: @unchecked Sendable {
                 self.onIndexChange?(IndexChange(rootID:root.id,relativePaths:[scope],fullRescan:false))
                 self.onChange?()
             }
-        }
-        let committedWrites=session.writes.inserted+session.writes.updated+session.writes.metadataWrites
-        if committedWrites != announcedWrites || session.pruned != previousPruned {
-            autoreleasepool { self.onIndexChange?(change);self.onChange?() }
         }
         if !session.rootAvailable {
             locked {rootsNeedRefresh=true}
@@ -965,8 +978,11 @@ public final class IndexService: @unchecked Sendable {
                 if whole {
                     state.roots[root.id]?.lastFullScan=Date().timeIntervalSince1970
                     state.roots[root.id]?.runningFull=nil
+                    try persistState()
+                } else {
+                    hasUncheckpointedCompletion=true
+                    persistSoon()
                 }
-                try persistState()
             }
             scanSessions[root.id]?.removeValue(forKey:scope)
             if !whole {try prioritizeContent(root:root,scope:scope,now:ProcessInfo.processInfo.systemUptime) }
@@ -1045,7 +1061,7 @@ public final class IndexService: @unchecked Sendable {
                 priorityTurn.toggle()
                 for turn in 0..<priorityLimit where !yielding && scheduling.now() < deadline {
                     let root=priorityRoots[(rootCursor+turn)%priorityRoots.count]
-                    if let scope=try nextPriorityScope(for:root) {
+                    if let scope=nextPriorityScope(for:root) {
                         let count=try scan(scope:scope,root:root,preferences:prefs,deadline:deadline,maximumItems:1,priority:true)
                         remainingItems -= max(1,count)
                     }
@@ -1091,8 +1107,11 @@ public final class IndexService: @unchecked Sendable {
             }
             continuation=hasMetadataWork(roots:roots,constrained:refreshResources(force:false).constrained)
             let waitingForContent = !constrained && (!claims.isEmpty || contentWakeDeadline != nil)
-            if !continuation && !waitingForContent && !yielding {
-                if locked({announcedBusy}) { emit("索引已更新","新增或修改文件后会自动更新") }
+            if !continuation && !yielding {
+                // Publish a drained local queue. Cursor-only events still
+                // wait for the timer so a quiet watcher can batch them.
+                try locked { if hasUncheckpointedCompletion { try persistState() } }
+                if !waitingForContent && locked({announcedBusy}) { emit("索引已更新","新增或修改文件后会自动更新") }
             }
         } catch {
             locked {rootsNeedRefresh=true}
