@@ -255,6 +255,37 @@ final class NameSearchEngineTests: XCTestCase {
         XCTAssertEqual(try e.search("path:课程", options: SearchOptions(rootID: "local", sort: .modified)), [1100, 1025, 1024, 1])
     }
 
+    func testASCIIPathTermsInHanDirectoriesKeepUnicodeCaseFolding() throws {
+        try add(1, "一/BOOKS/龿.pdf", name: "marker.pdf")
+        try add(2, "龿/BOOKS/一.pdf", name: "marker.pdf")
+        try add(3, "一/BOO/KS.pdf", name: "marker.pdf")
+        let e = try engine()
+        XCTAssertEqual(try e.search("marker path:books"), [1, 2])
+        XCTAssertEqual(try e.search("marker -path:books"), [3])
+    }
+
+    func testPrintableASCIIPathFastPathPreservesUnicodeAndExcludedTerms() throws {
+        try add(1, "SWIFT/ALPHA Beta.pdf", name: "marker.pdf")
+        try add(2, "swift/资料/alpha beta.pdf", name: "marker.pdf")
+        try add(3, "swift/alpha beta\u{301}.pdf", name: "marker.pdf")
+        try add(4, "swift/drafts/alpha beta.pdf", name: "marker.pdf")
+        try add(5, "swi\r\nft/alpha beta.pdf", name: "marker.pdf")
+        try add(6, "资料/SWIFT/Alpha Beta.pdf", root: "disk", name: "marker.pdf", modified: 20)
+        try exec("""
+            WITH RECURSIVE seq(n) AS (VALUES(7) UNION ALL SELECT n+1 FROM seq WHERE n<1100)
+            INSERT INTO files(id,root_id,relative_path,name,extension,kind,size,modified)
+            SELECT n,'local','other/'||n,'filler.pdf','pdf','document',1,1 FROM seq
+            """)
+        let e = try engine()
+        let filter = "path:swift path:\"alpha beta\" -path:drafts"
+        XCTAssertEqual(try e.search("marker " + filter), [1, 2, 6])
+        XCTAssertEqual(try e.search(filter), [1, 2, 6])
+        XCTAssertEqual(try e.search(filter, options: SearchOptions(rootID: "local")), [1, 2])
+        XCTAssertEqual(try e.search(filter, options: SearchOptions(onlineOnly: true)), [1, 2])
+        XCTAssertEqual(try e.search(filter, options: SearchOptions(sort: .modified, limit: 2)), [6, 1])
+        XCTAssertEqual(try e.search("path:资料 path:swift"), [2, 6])
+    }
+
     func testStableSortingExactSizesAndFractionalTimes() throws {
         try add(30, "a2.pdf", size: 4_000_000_000_001, modified: 8.25)
         try add(31, "a10.pdf", size: 4_000_000_000_002, modified: 8.75)

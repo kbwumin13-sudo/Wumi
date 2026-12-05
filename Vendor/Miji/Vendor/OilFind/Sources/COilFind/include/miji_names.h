@@ -33,4 +33,7 @@ size_t miji_match_names_batch(const uint8_t *names, const uint32_t *name_off,
                               uint32_t first, uint32_t end,
                               const MijiNameTerm *terms, size_t term_count,
                               uint32_t *ids, int32_t *scores);
+/* A path containing only ASCII and basic Han can be searched for printable
+ * ASCII terms by folding A-Z in place, with the same substring semantics. */
+int miji_path_supports_ascii_terms(const uint8_t *bytes, size_t length);
 #endif

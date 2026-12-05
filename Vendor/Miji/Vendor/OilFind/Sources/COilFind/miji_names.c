@@ -118,3 +118,35 @@ size_t miji_match_names_batch(const uint8_t *names, const uint32_t *name_off,
     }
     return count;
 }
+
+int miji_path_supports_ascii_terms(const uint8_t *bytes, size_t length) {
+    if (!bytes) return length == 0;
+
+    /* Read unaligned SQLite text in words while the prefix is all ASCII. */
+    while (length >= sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, bytes, sizeof(word));
+        if (word & UINT64_C(0x8080808080808080)) break;
+        bytes += sizeof(word);
+        length -= sizeof(word);
+    }
+
+    while (length != 0) {
+        uint8_t lead = bytes[0];
+        if (lead < 0x80) {
+            bytes++;
+            length--;
+            continue;
+        }
+
+        /* Basic Han (U+4E00..U+9FFF) is stable under NFC and lowercasing.
+         * Its three UTF-8 bytes cannot match any printable ASCII term. */
+        if (lead < 0xe4 || lead > 0xe9 || length < 3) return 0;
+        uint8_t second = bytes[1];
+        if ((second & 0xc0) != 0x80 || (lead == 0xe4 && second < 0xb8) ||
+            (bytes[2] & 0xc0) != 0x80) return 0;
+        bytes += 3;
+        length -= 3;
+    }
+    return 1;
+}

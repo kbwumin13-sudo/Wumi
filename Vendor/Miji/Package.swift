@@ -9,7 +9,7 @@ let package = Package(
         .target(name: "CContentIndex", dependencies: ["CSQLite"]),
         .target(name: "COilFind", path: "Vendor/OilFind/Sources/COilFind", publicHeadersPath: "include"),
         .target(name: "OilFindCore", dependencies: ["COilFind"], path: "Vendor/OilFind/Sources/OilFindCore"),
-        .target(name: "MijiCore", dependencies: ["CSQLite", "OilFindCore", "CContentIndex"]),
+        .target(name: "MijiCore", dependencies: ["CSQLite", "OilFindCore", "COilFind", "CContentIndex"]),
         .executableTarget(name: "MijiCLI", dependencies: ["MijiCore"]),
         .testTarget(name: "MijiCoreTests", dependencies: ["MijiCore", "CSQLite", "CContentIndex", "OilFindCore"])
     ],

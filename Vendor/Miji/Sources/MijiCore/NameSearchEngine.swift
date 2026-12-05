@@ -1,6 +1,7 @@
 import Foundation
 import CSQLite
 import OilFindCore
+import COilFind
 
 public enum NameSearchEngineError: Error, LocalizedError {
     case notReady, invalidated, contentScope, invalidRelativePath
@@ -291,7 +292,7 @@ public final class NameSearchEngine: @unchecked Sendable {
         // the catalog authorizes every root represented in the snapshot.
         let filtersRoots = allowedRoots.contains(false)
         let pathTerms = parsed.terms.filter { $0.field == .path }
-        let filtersPaths = !pathTerms.isEmpty
+        let pathMatcher = pathTerms.isEmpty ? nil : NamePathMatcher(pathTerms)
         // Resolve aliases and interned keys once, before visiting candidates.
         // Missing exclusions impose no restriction; missing positive keys can
         // never match. Still visit the core to retain its cancellation checks.
@@ -348,13 +349,13 @@ public final class NameSearchEngine: @unchecked Sendable {
                 if filter.isExcluded ? match : !match { return }
             }
             let hit = NameRankedHit(index: index, score: score)
-            if !filtersPaths { heap.insert(hit); return }
+            guard let pathMatcher else { heap.insert(hit); return }
             if let matchingPaths {
                 if containsPath(index, in: matchingPaths) { heap.insert(hit) }
             } else if pathCandidates.count < pathCandidateLimit {
                 pathCandidates.append(hit)
             } else {
-                let paths = try pathMatches(pathTerms, current: current, options: options, reader: reader)
+                let paths = try pathMatches(pathMatcher, current: current, options: options, reader: reader)
                 for (offset, buffered) in pathCandidates.enumerated() {
                     if offset % 4096 == 0, cancelled() { throw CancellationError() }
                     if containsPath(buffered.index, in: paths) { heap.insert(buffered) }
@@ -364,7 +365,7 @@ public final class NameSearchEngine: @unchecked Sendable {
                 if containsPath(index, in: paths) { heap.insert(hit) }
             }
         }
-        if !pathCandidates.isEmpty {
+        if let pathMatcher, !pathCandidates.isEmpty {
             let row = try reader.prepare(options.rootID == nil
                 ? "SELECT relative_path FROM files WHERE id=?1"
                 : "SELECT relative_path FROM files WHERE root_id=?1 AND id=?2")
@@ -377,7 +378,7 @@ public final class NameSearchEngine: @unchecked Sendable {
                 guard current.index(id) == hit.index else { continue }
                 sqlite3_reset(row)
                 sqlite3_bind_int64(row, idParameter, id)
-                if try reader.next(row), autoreleasepool(invoking: { Self.matchesPath(reader.text(row, 0), terms: pathTerms) }) {
+                if try reader.next(row), pathMatcher.matches(row, column: 0, reader: reader) {
                     heap.insert(hit)
                 }
             }
@@ -474,27 +475,52 @@ public final class NameSearchEngine: @unchecked Sendable {
         }
         return allowed
     }
-    private func pathMatches(_ terms: [QueryTerm], current: NameSnapshot, options: SearchOptions, reader: NameMetadataReader) throws -> [UInt64] {
+    private func pathMatches(_ matcher: NamePathMatcher, current: NameSnapshot, options: SearchOptions, reader: NameMetadataReader) throws -> [UInt64] {
         var sql = "SELECT id,relative_path FROM files"
         if options.rootID != nil { sql += " WHERE root_id=?" }
-        sql += " ORDER BY id"
+        // The bitset is order-independent. SQLite can read both the rowid and
+        // the path from UNIQUE(root_id, relative_path) without visiting files.
         let rows = try reader.prepare(sql)
         defer { sqlite3_finalize(rows) }
         if let root = options.rootID { try reader.bind([root], to: rows) }
         var bits = [UInt64](repeating: 0, count: (current.ids.count + 63) / 64)
         while try reader.next(rows) {
-            autoreleasepool {
-                if Self.matchesPath(reader.text(rows, 1), terms: terms),
-                   let index = current.index(sqlite3_column_int64(rows, 0)) {
-                    bits[Int(index) / 64] |= UInt64(1) << (Int(index) % 64)
-                }
+            if matcher.matches(rows, column: 1, reader: reader),
+               let index = current.index(sqlite3_column_int64(rows, 0)) {
+                bits[Int(index) / 64] |= UInt64(1) << (Int(index) % 64)
             }
         }
         return bits
     }
-    private static func matchesPath(_ path: String, terms: [QueryTerm]) -> Bool {
-        let normalized = QueryParser.normalize(path)
-        return terms.allSatisfy { $0.isExcluded != normalized.contains($0.value) }
+}
+
+private struct NamePathMatcher {
+    private let terms: [QueryTerm]
+    private let ascii: [[UInt8]]?
+
+    init(_ terms: [QueryTerm]) {
+        self.terms = terms
+        let needles = terms.map { Array($0.value.utf8) }
+        ascii = needles.allSatisfy { $0.allSatisfy { (0x20...0x7e).contains($0) } } ? needles : nil
+    }
+
+    func matches(_ row: OpaquePointer, column: Int32, reader: NameMetadataReader) -> Bool {
+        if let ascii, let bytes = sqlite3_column_text(row, column) {
+            let count = Int(sqlite3_column_bytes(row, column))
+            if miji_path_supports_ascii_terms(bytes, count) != 0 {
+                for (term, needle) in zip(terms, ascii) {
+                    let found = needle.withUnsafeBufferPointer {
+                        sift_contains(bytes, count, $0.baseAddress, $0.count, 0) != 0
+                    }
+                    if term.isExcluded == found { return false }
+                }
+                return true
+            }
+        }
+        return autoreleasepool {
+            let path = QueryParser.normalize(reader.text(row, column))
+            return terms.allSatisfy { $0.isExcluded != path.contains($0.value) }
+        }
     }
 }
 

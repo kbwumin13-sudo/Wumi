@@ -4,7 +4,7 @@
 </picture>
 
 <p align="center">
-  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.3.2/Wumi-1.3.2-arm64.dmg"><strong>下载 Wumi 1.3.2</strong></a> ·
+  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.3.3/Wumi-1.3.3-arm64.dmg"><strong>下载 Wumi 1.3.3</strong></a> ·
   <a href="#上手">安装</a> ·
   <a href="https://github.com/kbwumin13-sudo/Wumi/releases/latest">最新版本</a> ·
   <a href="https://github.com/kbwumin13-sudo/Wumi/issues">反馈</a>
@@ -33,17 +33,17 @@ Wumi 是一款用 Swift、AppKit 和 SwiftUI 构建的原生 macOS 文件管理�
 
 内置 **觅迹 1.4.0** 延续独立版的浮窗设计和三种浏览入口。按 **⌃⌥Space** 打开，按 **⌘1** 浏览应用、**⌘2** 浏览最近文件、**⌘3** 打开剪贴板，**⌘0** 回到全部搜索。文件名、拼音、正文和图片里的文字都可以作为搜索线索。剪贴板记录由用户开启，随应用会话结束而清除。
 
-觅迹使用 Wumi 已有的本地索引。Wumi 的高级布尔搜索可从觅迹浮窗的菜单进入。
+觅迹使用 Wumi 已有的本地索引。新版加快了普通搜索中 `path:` 路径筛选，升级后可继续使用现有索引。Wumi 的高级布尔搜索可从觅迹浮窗的菜单进入。
 
 ## 上手
 
-[下载 Wumi-1.3.2-arm64.dmg](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.3.2/Wumi-1.3.2-arm64.dmg)，适用于 **macOS 15 或更新版本及 Apple Silicon**。
+[下载 Wumi-1.3.3-arm64.dmg](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.3.3/Wumi-1.3.3-arm64.dmg)，适用于 **macOS 15 或更新版本及 Apple Silicon**。
 
 1. 打开 DMG，将 Wumi 拖到「应用程序」。
 2. 从「应用程序」打开 Wumi。首次若被 Gatekeeper 拦截，可在「系统设置 → 隐私与安全性」里选择「仍要打开」。
 3. 按需要在 Wumi 的「设置 → 隐私与权限」授权受保护目录。
 
-下载包使用 ad-hoc 签名，未经 Apple 公证。校验文件与安装包一并提供。验证范围、改动和校验命令见 [1.3.2 发布说明](docs/releases/v1.3.2.md)。
+下载包使用 ad-hoc 签名，未经 Apple 公证。校验文件与安装包一并提供。改动和校验命令见 [1.3.3 发布说明](docs/releases/v1.3.3.md)。
 
 <details>
 <summary><strong>构建与开发</strong></summary>
