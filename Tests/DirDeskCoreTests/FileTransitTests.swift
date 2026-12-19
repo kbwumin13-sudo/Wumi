@@ -305,6 +305,7 @@ final class FileTransitTests: XCTestCase {
         // A current header with a broken body is unreadable too.
         try Data(#"{"schemaVersion":1,"items":"oops"}"#.utf8).write(to: repository.documentURL)
         XCTAssertEqual(service().loadNotice, .unreadableDataReplaced)
+        XCTAssertEqual(try String(contentsOf: repository.unreadableDocumentURL, encoding: .utf8), "{ not json")
     }
 
     func testNewerVersionDataIsLeftUntouchedAndTheShelfIsReadOnly() throws {
@@ -452,5 +453,119 @@ final class FileTransitTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: clone, encoding: .utf8), "after")
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "before")
         preparation.temporaryFolders.forEach { try? fm.removeItem(at: $0) }
+    }
+}
+
+extension FileTransitTests {
+    func testMultisourceDropCancellation() throws {
+        let transit = service()
+        for i in 0..<3 {
+            let files = try (0..<4).map { j -> FileTransitSource in
+                let pdf = i == 2 && j == 3
+                let url = try original("\(i)/\(j)." + (pdf ? "pdf" : "png"))
+                if !pdf { try pngData().write(to: url) }
+                return .file(url)
+            }
+            transit.add(files)
+        }
+        XCTAssertEqual(transit.shelf.stacks.count, 3)
+        transit.remove([transit.shelf.items[0].id])
+        let ids = transit.shelf.items.map(\.id)
+        XCTAssertEqual(ids.count, 11)
+        for i in 0...100 {
+            let start = Date()
+            let p = FileTransitDragPreparer.prepare(transit.shelf.items, managedRoot: transit.managedRootURL)
+            XCTAssertEqual(p.files.map(\.itemID), ids)
+            for (copy, item) in zip(p.files, transit.shelf.items) {
+                XCTAssertEqual(try Data(contentsOf: copy.url), try Data(contentsOf: managedFile(item, in: transit)))
+            }
+            FileTransitDragPreparer.discard(p)
+            XCTAssertTrue(p.temporaryFolders.allSatisfy { !fm.fileExists(atPath: $0.path) })
+            XCTAssertEqual(transit.shelf.items.map(\.id), ids)
+            print("R0_DROP", i, -start.timeIntervalSinceNow * 1000)
+        }
+    }
+}
+
+extension FileTransitTests {
+    func testSharedCollectionPreventsReclamationThroughUndo() throws {
+        let transit=service()
+        transit.add([.text("shared"),.text("free")])
+        let items=transit.shelf.items
+        let url=try managedFile(items[0],in:transit)
+        let original=try Data(contentsOf:url)
+        let selected=Set(items.map(\.id))
+        let group:Set<UUID>=[items[0].id]
+        let eligible=TransitMembership.eligible(selected,protectedBy:[group,group],readOnly:false)
+        XCTAssertEqual(eligible,[items[1].id])
+        transit.completeTransfer(of:eligible)
+        XCTAssertEqual(transit.shelf.items.map(\.id),[items[0].id])
+        XCTAssertTrue(TransitMembership.eligible(group,protectedBy:[group],readOnly:false).isEmpty)
+        XCTAssertTrue(TransitMembership.eligible(group,protectedBy:[],readOnly:true).isEmpty)
+        transit.remove(TransitMembership.eligible(group,protectedBy:[],readOnly:false))
+        XCTAssertTrue(transit.shelf.items.isEmpty)
+        transit.restoreRecentlyRemoved()
+        XCTAssertEqual(try Data(contentsOf:url),original)
+    }
+}
+
+extension FileTransitTests {
+    func testReadFailureDoesNotReplaceShelfOrClearIncoming() throws {
+        let repo = FileTransitRepository(rootURL: storage)
+        try fm.createDirectory(at: repo.documentURL, withIntermediateDirectories: true)
+        try fm.createDirectory(at: repo.incomingRootURL, withIntermediateDirectories: true)
+        let incoming = repo.incomingRootURL.appendingPathComponent("pending.txt")
+        try Data([3]).write(to: incoming)
+        let unavailable = service()
+        XCTAssertEqual(unavailable.loadNotice, .storageUnavailable)
+        XCTAssertTrue(unavailable.isReadOnly)
+        XCTAssertEqual(unavailable.clearUnlocked().failures, [.readOnly])
+        XCTAssertEqual(try Data(contentsOf: incoming), Data([3]))
+        XCTAssertFalse(fm.fileExists(atPath: repo.unreadableDocumentURL.path))
+    }
+
+    func testFailedSaveKeepsLastCommittedUndoBytes() throws {
+        let transit = service(limits(managed: 8, perImport: 8))
+        let repo = transit.repository
+        transit.add([.text("first")])
+        let first = try XCTUnwrap(transit.shelf.items.first)
+        let saved = try managedFile(first, in: transit)
+        transit.clearUnlocked()
+        let backup = storage.appendingPathComponent("committed.json")
+        try fm.moveItem(at: repo.documentURL, to: backup)
+        try fm.createDirectory(at: repo.documentURL, withIntermediateDirectories: false)
+        let failed = transit.add([.text("second")])
+        XCTAssertTrue(failed.saveFailed)
+        XCTAssertEqual(try Data(contentsOf: saved), Data("first".utf8))
+        try fm.removeItem(at: repo.documentURL)
+        try fm.moveItem(at: backup, to: repo.documentURL)
+        XCTAssertEqual(service().shelf.removedBatches.last?.entries.first?.item.id, first.id)
+        let current = try XCTUnwrap(transit.shelf.items.first)
+        XCTAssertFalse(transit.toggleLock(current.id).saveFailed)
+        XCTAssertFalse(fm.fileExists(atPath: saved.path))
+        XCTAssertTrue(try XCTUnwrap(service().shelf.items.first).isLocked)
+    }
+
+    func testLargeSparseReferenceOfflineAndReconnect() throws {
+        let url = try original("可移除卷/大文件.bin")
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: 4 << 30)
+        let shelf = service()
+        let id = try XCTUnwrap(shelf.add([.file(url)]).added.first)
+        shelf.setLocked([id], locked: true)
+        XCTAssertEqual(shelf.shelf.liveManagedBytes, 0)
+        let source = url.deletingLastPathComponent()
+        let detached = root.appendingPathComponent("offline")
+        try fm.moveItem(at: source, to: detached)
+        let offline = service()
+        let drag = FileTransitDragPreparer.prepare(offline.shelf.items, managedRoot: offline.managedRootURL)
+        XCTAssertEqual(drag.unavailableIDs, [id])
+        XCTAssertTrue(offline.clearUnlocked().removed.isEmpty)
+        try fm.moveItem(at: detached, to: source)
+        let restored = try XCTUnwrap(service().shelf.items.first)
+        XCTAssertEqual(restored.id, id)
+        XCTAssertTrue(restored.isLocked)
+        XCTAssertEqual(try handle.seekToEnd(), 4 << 30)
     }
 }

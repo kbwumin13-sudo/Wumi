@@ -8,9 +8,12 @@ struct WorkspaceMainView: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var app = AppModel.shared
     let controller: WorkspaceController
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @AppStorage("WumiProjectStrip") private var showsProjectStrip = true
     var body: some View {
+        let dark = colorScheme == .dark
         HStack(spacing: 0) {
             // Preserve the 1 pt leading geometry expected by tabStripLeadingInset without drawing
             // a hard wall next to the floating sidebar card.
@@ -18,11 +21,16 @@ struct WorkspaceMainView: View {
             VStack(spacing: 0) {
                 TabStripView(model: model, controller: controller)
                 ToolbarRowView(model: model, controller: controller)
-                Divider()
+                chromeHairline(dark: dark)
                 if app.preferences.showsBookmarksAndWorkspaceBar {
                     BookmarkBarView(model: model, controller: controller)
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                    Divider()
+                    chromeHairline(dark: dark)
+                }
+                if showsProjectStrip {
+                    ProjectStrip(model: model, controller: controller)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    chromeHairline(dark: dark)
                 }
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
@@ -39,17 +47,24 @@ struct WorkspaceMainView: View {
                     .animation(WumiMotion.resolve(WumiMotion.snappy, reduceMotion: reduceMotion), value: model.inspectorVisible)
                 }
                 VStack(spacing: 0) {
-                    Divider()
+                    chromeHairline(dark: dark)
                     StatusBarView(model: model)
                 }
                 .background(Theme.content)
             }
             .animation(WumiMotion.resolve(WumiMotion.snappy, reduceMotion: reduceMotion), value: app.preferences.showsBookmarksAndWorkspaceBar)
+            .animation(WumiMotion.resolve(WumiMotion.snappy, reduceMotion: reduceMotion), value: showsProjectStrip)
         }
         .background(Theme.chrome)
         .font(.system(size: app.preferences.interfaceFontSize))
         .ignoresSafeArea()
         .id(app.language)
+    }
+
+    private func chromeHairline(dark: Bool) -> some View {
+        Rectangle()
+            .fill(Theme.hairline(dark: dark))
+            .frame(height: 0.5)
     }
 }
 

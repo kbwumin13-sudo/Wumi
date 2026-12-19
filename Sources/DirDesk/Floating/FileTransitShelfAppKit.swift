@@ -162,7 +162,7 @@ final class TransitShelfContainerView: NSView, QLPreviewPanelDataSource, QLPrevi
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         store.selection = []
-        window?.performDrag(with: event)
+        if window?.isMovable==true {window?.performDrag(with:event)}
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -179,7 +179,9 @@ final class TransitShelfContainerView: NSView, QLPreviewPanelDataSource, QLPrevi
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         store.isDropTargeted = false
-        return store.importPasteboard(sender.draggingPasteboard)
+        let accepted=store.importPasteboard(sender.draggingPasteboard)
+        if accepted {FloatingFilesController.shared.dropAccepted()}
+        return accepted
     }
 
     private func evaluate(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -206,7 +208,9 @@ final class TransitShelfContainerView: NSView, QLPreviewPanelDataSource, QLPrevi
                 store.toggleExpanded(stack)
             }
         case 53: // Escape
-            if store.selection.isEmpty { super.keyDown(with: event) } else { store.selection = [] }
+            if !store.selection.isEmpty {store.selection=[]}
+            else if FloatingFilesController.shared.collecting {FloatingFilesController.shared.hide()}
+            else {super.keyDown(with:event)}
         default:
             super.keyDown(with: event)
         }
@@ -285,10 +289,13 @@ final class TransitTileView: NSView, NSDraggingSource {
     /// Record ID for `.item`, stack ID for `.stack`.
     var targetID = UUID()
 
+    var batchIDs:[UUID]?
+    private var gesture=UUID()
     private var mouseDownEvent: NSEvent?
     private var dragStarted = false
     private var isPreparing = false
     private var prepared: FileTransitDragPreparation?
+    private var dragProject: UUID?
     private var activePreparation: FileTransitDragPreparation?
 
     override init(frame frameRect: NSRect) {
@@ -308,7 +315,11 @@ final class TransitTileView: NSView, NSDraggingSource {
         guard let store else { return }
         if let container = store.shelfView { window?.makeFirstResponder(container) }
         dragStarted = false
+        dragProject = store.collection
+        gesture=UUID()
+        isPreparing=false
         discardPrepared()
+        if batchIDs != nil {mouseDownEvent=event;return}
         if event.clickCount >= 2 {
             mouseDownEvent = nil
             role == .item ? store.open(targetID) : store.toggleExpanded(targetID)
@@ -328,14 +339,14 @@ final class TransitTileView: NSView, NSDraggingSource {
     override func mouseUp(with event: NSEvent) {
         defer { mouseDownEvent = nil }
         discardPrepared()
-        guard !dragStarted, let down = mouseDownEvent, let store else { return }
+        guard batchIDs == nil, !dragStarted, let down = mouseDownEvent, let store else { return }
         if down.modifierFlags.intersection([.command, .shift]).isEmpty, store.selection.count > 1 {
             store.selection = [targetID]
         }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let store else { return nil }
+        guard batchIDs == nil, let store else { return nil }
         store.selection = [targetID]
         return store.menu(for: role, targetID: targetID, anchor: self)
     }
@@ -344,6 +355,7 @@ final class TransitTileView: NSView, NSDraggingSource {
 
     /// Records this card drags: the whole selection when the card is part of it, otherwise its own records.
     private func draggedRecordIDs() -> [UUID] {
+        if let batchIDs {return batchIDs}
         guard let store else { return [] }
         if store.selection.contains(targetID), store.selection.count > 1 {
             return store.recordIDs(forTiles: store.selection)
@@ -355,17 +367,26 @@ final class TransitTileView: NSView, NSDraggingSource {
         guard let down = mouseDownEvent, !dragStarted, let store else { return }
         let dx = event.locationInWindow.x - down.locationInWindow.x, dy = event.locationInWindow.y - down.locationInWindow.y
         guard dx * dx + dy * dy >= 16 else { return }
+        guard store.collection == dragProject else { discardPrepared(); mouseDownEvent = nil; return }
         if let prepared {
+            if let batchIDs, Set(batchIDs) != Set(prepared.files.map(\.itemID)) {discardPrepared();mouseDownEvent=nil;return}
             beginDrag(prepared, event: event)
             return
         }
         guard !isPreparing else { return }
         isPreparing = true
         // The clones are made off the main thread; the drag starts with the next mouse movement once they exist.
-        store.prepareDrag(draggedRecordIDs()) { [weak self] preparation in
-            guard let self else { return FileTransitDragPreparer.discard(preparation) }
+        let token=gesture, requested=draggedRecordIDs()
+        store.prepareDrag(requested) { [weak self] preparation in
+            guard let self,self.gesture==token else { return FileTransitDragPreparer.discard(preparation) }
             self.isPreparing = false
             guard self.mouseDownEvent != nil, !self.dragStarted else { return FileTransitDragPreparer.discard(preparation) }
+            if self.batchIDs != nil && (self.batchIDs != requested || preparation.files.count != requested.count) {
+                self.mouseDownEvent=nil
+                store.reportDragPreparation(preparation)
+                FileTransitDragPreparer.discard(preparation)
+                return
+            }
             self.prepared = preparation
         }
     }
@@ -409,7 +430,8 @@ final class TransitTileView: NSView, NSDraggingSource {
         guard let preparation = activePreparation else { return }
         activePreparation = nil
         if let store {
-            store.finishDrag(preparation, operation: operation)
+            store.finishDrag(preparation, operation: operation, sourceProject: dragProject)
+            FloatingFilesController.shared.didTransfer(operation)
         } else {
             FileTransitDragPreparer.discard(preparation)
         }
@@ -497,7 +519,7 @@ extension FileTransitStore {
     /// Menu for the shelf itself (right-click on empty space and the More button of the bottom bar).
     func shelfMenu() -> NSMenu {
         let writable = !isReadOnly
-        let hasItems = !items.isEmpty
+        let hasItems = !visibleItems.isEmpty
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(entry(L("Add Files or Folders…"), "plus", enabled: writable) { [weak self] in self?.presentAddPanel() })
@@ -509,20 +531,20 @@ extension FileTransitStore {
         let here = exportHereFolder
         let exportHere = entry(L("Export Here"), "square.and.arrow.down", enabled: hasItems && here != nil) { [weak self] in
             guard let self else { return }
-            self.exportHere(self.items.map(\.id))
+            self.exportHere(self.visibleItems.map(\.id))
         }
         if let here { exportHere.toolTip = LF("Exports to “%@”", PathUtilities.displayName(for: here)) }
         menu.addItem(exportHere)
         menu.addItem(entry(L("Choose Export Destination…"), "folder.badge.plus", enabled: hasItems) { [weak self] in
             guard let self else { return }
-            self.chooseDestinationAndExport(self.items.map(\.id), clearAfterwards: false)
+            self.chooseDestinationAndExport(self.visibleItems.map(\.id), clearAfterwards: false)
         })
         menu.addItem(entry(L("Export & Clear…"), "tray.and.arrow.up", enabled: hasItems && writable) { [weak self] in
             guard let self else { return }
-            self.chooseDestinationAndExport(self.items.map(\.id), clearAfterwards: true)
+            self.chooseDestinationAndExport(self.visibleItems.map(\.id), clearAfterwards: true)
         })
         menu.addItem(.separator())
-        menu.addItem(entry(L("Clear Unlocked Items"), "xmark.bin", enabled: writable && items.contains { !$0.isLocked }) { [weak self] in
+        menu.addItem(entry(L("Clear Unlocked Items"), "xmark.bin", enabled: writable && visibleItems.contains { !$0.isLocked }) { [weak self] in
             self?.clearUnlocked()
         })
         menu.addItem(entry(L("Restore Recently Removed"), "arrow.uturn.backward", enabled: writable && canRestore) { [weak self] in

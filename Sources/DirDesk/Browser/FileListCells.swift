@@ -102,13 +102,13 @@ final class CloudStatusBadgeView: NSImageView {
 /// original, file rows carry no per-file Git state (its `GitRepositoryStatus` only holds counts, and the reference
 /// capture of a repository shows plain rows); the counts appear in the inspector.
 final class FileNameCellView: NSTableCellView {
-    let disclosure = NSButton()
+    private lazy var disclosure = NSButton()
     let iconView = NSImageView()
     let nameField = NSTextField(labelWithString: "")
-    let badgeView = NSImageView()
-    let tagDots = TagDotsView()
-    let gitBadge = GitBadgeView()
-    let cloudBadge = CloudStatusBadgeView()
+    private lazy var badgeView = NSImageView()
+    private lazy var tagDots = TagDotsView()
+    private lazy var gitBadge = GitBadgeView()
+    private lazy var cloudBadge = CloudStatusBadgeView()
     private var cloudWidth: NSLayoutConstraint!
     private var leadingConstraint: NSLayoutConstraint!
     private var iconWidth: NSLayoutConstraint!
@@ -121,6 +121,40 @@ final class FileNameCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        nameField.lineBreakMode = .byTruncatingMiddle
+        nameField.translatesAutoresizingMaskIntoConstraints = false
+        nameField.cell?.truncatesLastVisibleLine = true
+        addSubview(iconView)
+        addSubview(nameField)
+        textField = nameField
+        imageView = iconView
+        iconWidth = iconView.widthAnchor.constraint(equalToConstant: 16)
+        iconHeight = iconView.heightAnchor.constraint(equalToConstant: 16)
+        // Reserve exactly the same gaps as the full layout, without creating
+        // five hidden views, their layers and constraints for every plain file.
+        leadingConstraint = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.baseIndent + 17)
+        plainTrailing = nameField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18)
+        NSLayoutConstraint.activate([
+            leadingConstraint, plainTrailing,
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconWidth, iconHeight,
+            nameField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
+            nameField.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        nameField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
+    private var plainTrailing: NSLayoutConstraint!
+    private var decorated = false
+
+    private func installDecorations() {
+        guard !decorated else { return }
+        decorated = true
+        let indent = leadingConstraint.constant - 17
+        NSLayoutConstraint.deactivate([leadingConstraint, plainTrailing])
+        plainTrailing = nil
         // A thin grey chevron (› collapsed, ⌄ expanded), rotated smoothly via Core Animation.
         disclosure.isBordered = false
         disclosure.setButtonType(.momentaryChange)
@@ -132,11 +166,7 @@ final class FileNameCellView: NSTableCellView {
         disclosure.target = self
         disclosure.action = #selector(toggle)
         disclosure.translatesAutoresizingMaskIntoConstraints = false
-        iconView.imageScaling = .scaleProportionallyUpOrDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        nameField.lineBreakMode = .byTruncatingMiddle
-        nameField.translatesAutoresizingMaskIntoConstraints = false
-        nameField.cell?.truncatesLastVisibleLine = true
+        disclosure.isHidden = true
         badgeView.translatesAutoresizingMaskIntoConstraints = false
         badgeView.image = Self.gitBadgeImage
         badgeView.setAccessibilityLabel(L("Git Repository"))
@@ -144,21 +174,14 @@ final class FileNameCellView: NSTableCellView {
         tagDots.translatesAutoresizingMaskIntoConstraints = false
         gitBadge.translatesAutoresizingMaskIntoConstraints = false
         cloudBadge.translatesAutoresizingMaskIntoConstraints = false
-        [disclosure, iconView, nameField, badgeView, tagDots, gitBadge, cloudBadge].forEach(addSubview)
-        textField = nameField
-        imageView = iconView
-        leadingConstraint = disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.baseIndent)
-        iconWidth = iconView.widthAnchor.constraint(equalToConstant: 16)
-        iconHeight = iconView.heightAnchor.constraint(equalToConstant: 16)
+        addSubview(disclosure, positioned: .below, relativeTo: iconView)
+        [badgeView, tagDots, gitBadge, cloudBadge].forEach(addSubview)
+        leadingConstraint = disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent)
         NSLayoutConstraint.activate([
             leadingConstraint,
             disclosure.centerYAnchor.constraint(equalTo: centerYAnchor),
             disclosure.widthAnchor.constraint(equalToConstant: 13),
             iconView.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor, constant: 4),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconWidth, iconHeight,
-            nameField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
-            nameField.centerYAnchor.constraint(equalTo: centerYAnchor),
             badgeView.trailingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 0.5),
             badgeView.bottomAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 0.5),
             badgeView.widthAnchor.constraint(equalToConstant: 9),
@@ -174,7 +197,11 @@ final class FileNameCellView: NSTableCellView {
         ])
         cloudWidth = cloudBadge.widthAnchor.constraint(equalToConstant: 0)
         cloudWidth.isActive = true
-        nameField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
+    func showRepositoryBadge(_ visible: Bool) {
+        if visible { installDecorations() }
+        if decorated { badgeView.isHidden = !visible }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -183,7 +210,7 @@ final class FileNameCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        applyDisclosureTransform(expanded: isDisclosureExpanded, animated: false)
+        if decorated { applyDisclosureTransform(expanded: isDisclosureExpanded, animated: false) }
     }
 
     private func disclosureTransform(expanded: Bool) -> CATransform3D {
@@ -198,6 +225,7 @@ final class FileNameCellView: NSTableCellView {
     }
 
     func setDisclosureExpanded(_ expanded: Bool, itemName: String? = nil, animated: Bool) {
+        guard decorated else { return }
         let changed = isDisclosureExpanded != expanded
         isDisclosureExpanded = expanded
         if let itemName {
@@ -261,24 +289,34 @@ final class FileNameCellView: NSTableCellView {
 
     func configure(item: FileItem, depth: Int, expanded: Bool, iconSize: CGFloat, image: NSImage, isGitRepository: Bool,
                    tagColors: [NSColor], truncation: NSLineBreakMode, gitStates: Set<GitFileState> = []) {
-        gitBadge.states = gitStates
+        if item.isBrowsableFolder || isGitRepository || !tagColors.isEmpty || !gitStates.isEmpty || item.cloudStatus != nil {
+            installDecorations()
+        }
         representedPath = item.url.path
-        leadingConstraint.constant = Self.baseIndent + CGFloat(depth) * Self.levelIndent
-        disclosure.isHidden = !item.isBrowsableFolder
-        disclosure.image = Self.collapsedChevron
-        setDisclosureExpanded(expanded, itemName: item.name, animated: false)
+        leadingConstraint.constant = Self.baseIndent + CGFloat(depth) * Self.levelIndent + (decorated ? 0 : 17)
+        if decorated {
+            gitBadge.states = gitStates
+            tagDots.colors = tagColors
+            badgeView.isHidden = !isGitRepository
+            disclosure.isHidden = !item.isBrowsableFolder
+            disclosure.image = Self.collapsedChevron
+            setDisclosureExpanded(expanded, itemName: item.name, animated: false)
+        }
         iconWidth.constant = iconSize
         iconHeight.constant = iconSize
         iconView.image = image
         nameField.stringValue = item.name
         nameField.lineBreakMode = truncation
         nameField.textColor = .labelColor
-        badgeView.isHidden = !isGitRepository
-        tagDots.colors = tagColors
         updateCloudStatus(item.cloudStatus, name: item.name)
     }
 
     func updateCloudStatus(_ status: FileCloudStatus?, name: String) {
+        if status != nil { installDecorations() }
+        guard decorated else {
+            setAccessibilityLabel(name)
+            return
+        }
         cloudBadge.configure(status)
         cloudWidth.constant = status == nil ? 0 : 18
         setAccessibilityLabel(cloudBadge.accessibilityLabel(forFileName: name))

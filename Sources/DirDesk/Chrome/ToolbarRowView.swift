@@ -230,9 +230,10 @@ private struct ToolbarRowContent: View {
                 Menu {
                     NewFileMenuContent(controller: controller)
                 } label: {
-                    ToolbarIconLabel(glyph: .newFile, colored: colored, title: L("New File"), showsTitle: labels, isMenu: true)
+                    ToolbarMenuLabel(glyph: .newFile, colored: colored, title: L("New File"), showsTitle: labels)
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .help(L("New File"))
                 .accessibilityLabel(L("New File"))
@@ -254,10 +255,10 @@ private struct ToolbarRowContent: View {
                               identifier: "Toolbar.OpenFolder") { controller.chooseFolderToOpen() }
         case .sort:
             Menu { SortMenuContent(pane: pane, controller: controller) } label: {
-                ToolbarIconLabel(glyph: .symbol("arrow.up.arrow.down", ToolbarGlyph.teal), colored: colored,
-                                 title: sortTitle, showsTitle: labels, isMenu: true)
+                ToolbarMenuLabel(glyph: .symbol("arrow.up.arrow.down", ToolbarGlyph.teal), colored: colored,
+                                 title: sortTitle, showsTitle: labels)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .help(sortHelp).accessibilityLabel(sortHelp).accessibilityValue(sortHelp)
             .accessibilityIdentifier("Toolbar.Sort")
         case .foldersFirst:
@@ -267,9 +268,9 @@ private struct ToolbarRowContent: View {
             }
         case .grouping:
             Menu { GroupingMenuContent(pane: pane) } label: {
-                ToolbarIconLabel(glyph: .grouping, colored: colored, title: groupingTitle, showsTitle: labels, isMenu: true)
+                ToolbarMenuLabel(glyph: .grouping, colored: colored, title: groupingTitle, showsTitle: labels)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .help(groupingHelp).accessibilityLabel(groupingHelp).accessibilityValue(groupingTitle)
             .accessibilityIdentifier("Toolbar.Grouping")
         case .externalTools:
@@ -320,11 +321,10 @@ private struct ToolbarRowContent: View {
             Button(L("Customize Tool Order and Visibility…")) { controller.showToolbarCustomization() }
                 .accessibilityIdentifier("Toolbar.Customize")
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.primary)
-                .frame(height: 24)
+            ToolbarMoreGlyph()
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .help(L("More Tools"))
         .accessibilityLabel(L("More Tools"))
@@ -768,6 +768,43 @@ struct ToolbarIconLabel: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
+    }
+}
+
+struct ToolbarMenuLabel: View {
+    let glyph: ToolbarGlyph
+    let colored: Bool
+    let title: String
+    let showsTitle: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        ToolbarIconLabel(glyph: glyph, colored: colored, title: title, showsTitle: showsTitle, isMenu: false)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.primary.opacity(hovering ? 0.065 : 0))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .animation(WumiMotion.micro, value: hovering)
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct ToolbarMoreGlyph: View {
+    @State private var hovering = false
+
+    var body: some View {
+        Image(systemName: "ellipsis")
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(.primary)
+            .frame(width: 32, height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.primary.opacity(hovering ? 0.065 : 0))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .animation(WumiMotion.micro, value: hovering)
+            .onHover { hovering = $0 }
     }
 }
 

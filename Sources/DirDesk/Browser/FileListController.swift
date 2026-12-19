@@ -24,7 +24,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     weak var handler: BrowserActionHandler?
     let tableView = FileTableView()
     private let scrollView = NSScrollView()
-    private var rows: [PaneRuntime.Row] = []
+    private var rows: PaneRuntime.Rows = .flat([])
     private var representedContentRevision = -1
     private var cancellables: Set<AnyCancellable> = []
     private var applyingSelection = false
@@ -43,12 +43,21 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         self.pane = pane
         self.handler = handler
         super.init(nibName: nil, bundle: nil)
+        // SwiftUI can coalesce rapid tab changes and keep this list mounted.
+        // In that case neither viewDidAppear nor a new layout is guaranteed.
+        pane.requestScrollRestore = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isViewLoaded else { return }
+                self.restoreScrollAnchor()
+            }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        restoreScrollAnchor()
         scheduleVisibleSizes()
     }
 
@@ -167,7 +176,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         pane.$renamingID.receive(on: RunLoop.main).sink { [weak self] id in
             if let id { self?.beginRename(id) }
         }.store(in: &cancellables)
-        AppModel.shared.$configuration.receive(on: RunLoop.main).sink { [weak self] _ in
+        // configureTable already applied the current preferences. Avoid a
+        // second full reload just as the initial rows arrive on the run loop.
+        AppModel.shared.$configuration.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
             self?.dateFormatter = FileDateFormatter(locale: Localizer.shared.locale)
             self?.updateRowHeight()
             self?.reloadKeepingSelection()
@@ -299,8 +310,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard !applyingSelection, let descriptor = tableView.sortDescriptors.first, let key = descriptor.key.flatMap(FileSortKey.init) else { return }
         if pane.viewConfiguration.sortKey != key || pane.viewConfiguration.sortAscending != descriptor.ascending {
-            pane.viewConfiguration.sortKey = key
-            pane.viewConfiguration.sortAscending = descriptor.ascending
+            var configuration = pane.viewConfiguration
+            configuration.sortKey = key
+            configuration.sortAscending = descriptor.ascending
+            pane.viewConfiguration = configuration
         }
     }
 
@@ -314,7 +327,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
-    private func apply(rows newRows: [PaneRuntime.Row]) {
+    private func apply(rows newRows: PaneRuntime.Rows) {
         let sameRevision = (representedContentRevision == pane.directoryContentRevision)
         if !sameRevision {
             sizeRequests.removeAll()
@@ -325,6 +338,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         representedContentRevision = pane.directoryContentRevision
         if sameRevision, renamingRow == nil, applyAnimatedRowDiff(to: newRows) {
             applySelection(pane.selectedIDs)
+            restoreScrollAnchor()
             return
         }
         // Keep an inline rename going when the folder reloads (for example after a change on disk).
@@ -348,7 +362,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     /// Animates inline folder expansion/collapse and small same-directory additions/deletions like Finder,
     /// while leaving directory switches and large reloads instant.
-    private func applyAnimatedRowDiff(to newRows: [PaneRuntime.Row]) -> Bool {
+    private func applyAnimatedRowDiff(to newRows: PaneRuntime.Rows) -> Bool {
         let delta = newRows.count - rows.count
         guard !rows.isEmpty, !newRows.isEmpty, delta != 0, abs(delta) <= 60 else { return false }
         let shorter = delta > 0 ? rows : newRows
@@ -366,11 +380,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         guard matched == shorter.count else { return false }
         let removed = delta < 0 ? changes : IndexSet()
         let inserted = delta > 0 ? changes : IndexSet()
-        rows = newRows
         let removeAnimation: NSTableView.AnimationOptions = WumiMotion.systemReduceMotion ? .effectFade : [.slideUp, .effectFade]
         let insertAnimation: NSTableView.AnimationOptions = WumiMotion.systemReduceMotion ? .effectFade : [.slideDown, .effectFade]
         WumiMotion.runAppKit(duration: 0.22, timingFunction: WumiMotion.easeOutCurve) {
+            // AppKit can query the old rows during beginUpdates to lay out the existing table.
             tableView.beginUpdates()
+            rows = newRows
             if !removed.isEmpty { tableView.removeRows(at: removed, withAnimation: removeAnimation) }
             if !inserted.isEmpty { tableView.insertRows(at: inserted, withAnimation: insertAnimation) }
             tableView.endUpdates()
@@ -407,7 +422,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     /// A resource-only cloud refresh changes neither row geometry nor preview contents. Update the visible badges
     /// directly so NSTableView does not clear its selection and reload a running Quick Look panel.
-    private func applyCloudStatusChanges(_ newRows: [PaneRuntime.Row]) -> Bool {
+    private func applyCloudStatusChanges(_ newRows: PaneRuntime.Rows) -> Bool {
         guard representedContentRevision == pane.directoryContentRevision, rows.count == newRows.count else { return false }
         var changed: [Int] = []
         for index in rows.indices {
@@ -434,21 +449,47 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         return true
     }
 
-    private func recordScrollAnchor() {
-        let visible = tableView.rows(in: tableView.visibleRect)
-        guard visible.length > 0, pane.pendingScrollAnchor == nil else { return }
+    private var isCurrentList: Bool {
+        guard let workspace = handler as? WorkspaceController else { return true }
+        return workspace.listController(for: pane) === self
+            && workspace.model.activeTab.panes.contains { $0 === pane }
+    }
+
+    func recordScrollAnchor() {
+        guard isCurrentList else { return }
+        guard view.window != nil, tableView.window != nil else {return}
+        let visible = tableView.rows(in:tableView.visibleRect)
+        guard visible.length > 0, pane.pendingScrollAnchor == nil, pane.loadState == .loaded, tableView.visibleRect.height>0 else { return }
         let first = (visible.location..<(visible.location + visible.length)).first { rows.indices.contains($0) && rows[$0].item != nil }
         pane.scrollAnchorPath = visible.location == 0 ? nil : first.flatMap { rows[$0].item?.url.path }
     }
 
-    /// After the first load of a restored pane, scroll the saved first visible item back to the top.
+    /// Apply the anchor when both the document and the viewport have a real
+    /// size. Never add an old clip offset to an absolute document row.
+    private var restoringAnchor = false
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        restoreScrollAnchor()
+    }
     private func restoreScrollAnchor() {
-        guard let anchor = pane.pendingScrollAnchor, !rows.isEmpty else { return }
-        pane.pendingScrollAnchor = nil
-        guard let row = rows.firstIndex(where: { $0.item?.url.path == anchor }) else { return }
-        // Scrolling up to a row from below leaves it at the top edge, under the header.
-        tableView.scrollRowToVisible(rows.count - 1)
-        tableView.scrollRowToVisible(row)
+        guard !restoringAnchor, let anchor=pane.pendingScrollAnchor, isCurrentList, !rows.isEmpty,
+              view.window != nil, tableView.visibleRect.height>1, tableView.numberOfRows==rows.count else {return}
+        guard let row=rows.firstIndex(where:{$0.item?.url.path==anchor}) else {
+            if pane.loadState == .loaded {pane.pendingScrollAnchor=nil}
+            return
+        }
+        let clip=scrollView.contentView
+        let y=tableView.rect(ofRow:row).minY
+        guard clip.documentView === tableView, tableView.frame.height>y else {return}
+        restoringAnchor=true
+        defer {restoringAnchor=false}
+        clip.scroll(to:NSPoint(x:clip.bounds.minX,y:y))
+        scrollView.reflectScrolledClipView(clip)
+        let first=tableView.rows(in:tableView.visibleRect).location
+        if first==row || tableView.visibleRect.maxY>=tableView.bounds.maxY-1 {
+            pane.pendingScrollAnchor=nil
+            recordScrollAnchor()
+        }
     }
 
     private func reloadDateColumns() {
@@ -463,35 +504,38 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
-        if case .group = rows[row] { return true }
+        if rows.indices.contains(row), case .group = rows[row] { return true }
         return false
     }
 
     /// Group titles take 30 pt; later groups get 20 pt of space above them.
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .group = rows[row] { return row == 0 ? 30 : 50 }
+        if rows.indices.contains(row), case .group = rows[row] { return row == 0 ? 30 : 50 }
         return tableView.rowHeight
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        guard rows.indices.contains(row) else { return nil }
+        let item = rows[row].item
         let view = tableView.makeView(withIdentifier: FileTableRowView.identifier, owner: self) as? FileTableRowView ?? FileTableRowView()
         view.identifier = FileTableRowView.identifier
-        view.striped = row % 2 == 1 && rows[row].item != nil
+        view.striped = row % 2 == 1 && item != nil
         // Hidden items are shown faded across the whole row (icon, text and date pill).
-        view.alphaValue = rows[row].item?.isHidden == true ? 0.5 : 1
+        view.alphaValue = item?.isHidden == true ? 0.5 : 1
         return view
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        rows[row].item != nil
+        item(atRow: row) != nil
     }
 
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
         guard tableColumn?.identifier.rawValue == FileListColumn.name.rawValue || tableColumn == nil else { return nil }
-        return rows[row].item?.name
+        return item(atRow: row)?.name
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard rows.indices.contains(row) else { return nil }
         switch rows[row] {
         case .group(_, let title, let count):
             let view = tableView.makeView(withIdentifier: .init("group"), owner: self) as? FileGroupHeaderView ?? FileGroupHeaderView()
@@ -500,7 +544,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             return view
         case .item(let item, let depth):
             guard let tableColumn, let column = FileListColumn(rawValue: tableColumn.identifier.rawValue) else { return nil }
-            return cell(for: item, depth: depth, column: column, row: row)
+            return autoreleasepool {
+                cell(for: item, depth: depth, column: column, row: row)
+            }
         }
     }
 
@@ -543,7 +589,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             let repository = preferences.showsGitStatus && item.isBrowsableFolder
                 && GitRepositoryProbe.isRepository(item.url) { [weak cell] value in
                     guard let cell, cell.representedPath == path, cell.assetRevision == assetRevision else { return }
-                    cell.badgeView.isHidden = !value || !AppModel.shared.preferences.showsGitStatus
+                    cell.showRepositoryBadge(value && AppModel.shared.preferences.showsGitStatus)
                 }
             cell.configure(item: item, depth: depth, expanded: pane.isExpanded(item), iconSize: size, image: image,
                            isGitRepository: repository,
@@ -551,6 +597,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             // The rename field covers the name of the row being renamed; reused cells must show theirs.
             cell.nameField.alphaValue = row == renamingRow ? 0 : 1
             if row == renamingRow { renamingCell = cell }
+            guard item.isBrowsableFolder else {
+                cell.onToggle = nil
+                return cell
+            }
             cell.onToggle = { [weak self, weak cell] in
                 guard let self else { return }
                 let willExpand = !self.pane.isExpanded(item)
@@ -620,11 +670,17 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func applySelection(_ ids: Set<FileIdentity>) {
-        let indexes = IndexSet(rows.indices.filter { rows[$0].item.map { ids.contains($0.id) } ?? false })
+        var indexes = IndexSet()
+        if !ids.isEmpty {
+            // The same identity may appear in multiple groups or hard links.
+            for (index, row) in rows.enumerated() {
+                if case let .item(item, _) = row, ids.contains(item.id) { indexes.insert(index) }
+            }
+        }
         guard indexes != tableView.selectedRowIndexes else { return }
         applyingSelection = true
         tableView.selectRowIndexes(indexes, byExtendingSelection: false)
-        if let first = indexes.first { tableView.scrollRowToVisible(first) }
+        if pane.pendingScrollAnchor == nil,let first = indexes.first { tableView.scrollRowToVisible(first) }
         applyingSelection = false
     }
 
@@ -747,7 +803,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     // MARK: Drag and drop
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        rows[row].item?.url as NSURL?
+        item(atRow: row)?.url as NSURL?
     }
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {

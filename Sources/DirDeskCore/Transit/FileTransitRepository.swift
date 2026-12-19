@@ -24,6 +24,8 @@ public final class FileTransitRepository: @unchecked Sendable {
         case loaded(FileTransitShelf, invalidRecords: Int)
         /// The document could not be decoded; it was moved to `FileTransit.unreadable.json`.
         case unreadable
+        /// Reading or quarantining the document failed. Do not overwrite it.
+        case inaccessible
         /// A newer schema version wrote the document; it was left untouched.
         case newerVersion(Int)
     }
@@ -65,7 +67,9 @@ public final class FileTransitRepository: @unchecked Sendable {
         do {
             data = try Data(contentsOf: documentURL)
         } catch {
-            return fileManager.fileExists(atPath: documentURL.path) ? setAsideUnreadableDocument() : .missing
+            var info = stat()
+            if lstat(documentURL.path, &info) != 0 && errno == ENOENT { return .missing }
+            return .inaccessible
         }
         guard let header = try? JSONDecoder().decode(Header.self, from: data) else { return setAsideUnreadableDocument() }
         guard header.schemaVersion <= Self.schemaVersion else { return .newerVersion(header.schemaVersion) }
@@ -100,9 +104,13 @@ public final class FileTransitRepository: @unchecked Sendable {
     }
 
     private func setAsideUnreadableDocument() -> LoadResult {
-        try? fileManager.removeItem(at: unreadableDocumentURL)
-        try? fileManager.moveItem(at: documentURL, to: unreadableDocumentURL)
-        return .unreadable
+        let destination = fileManager.fileExists(atPath: unreadableDocumentURL.path)
+            ? rootURL.appendingPathComponent("FileTransit.unreadable-\(UUID().uuidString).json")
+            : unreadableDocumentURL
+        do {
+            try fileManager.moveItem(at: documentURL, to: destination)
+            return .unreadable
+        } catch { return .inaccessible }
     }
 
     /// Records must point either at an absolute original path or at a well-formed managed path, never both.

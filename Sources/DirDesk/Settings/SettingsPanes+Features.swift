@@ -180,15 +180,11 @@ struct FileTransitSettings: View {
                     .accessibilityIdentifier("Settings.FileTransit.Settings")
                 RowStack {
                     CheckRow(L("Open Floating Files from the chosen trigger position"),
-                             detail: L("Move the pointer, or files you are dragging, to the position chosen below to open Floating Files. When off, the menu bar icon and the keyboard shortcut still open it."),
+                             detail: "将指针或文件移到当前屏幕顶部，打开暂存浮窗。关闭后仍可使用菜单栏图标和快捷键。",
                              isOn: pref(\.enablesFileTransitIsland))
                     CheckRow(L("Show the Floating Files icon in the menu bar"),
                              detail: L("Click the icon in the menu bar to open Floating Files, or drop files onto it."),
                              isOn: pref(\.showsFileTransitMenuBarItem))
-                    PopupRow(L("Floating Files trigger position"),
-                             detail: L("Open Floating Files from the top of the screen or from the middle of its left or right edge."),
-                             selection: pref(\.fileTransitDockEdge),
-                             options: [(.top, L("Top")), (.left, L("Left")), (.right, L("Right"))])
                     SettingsRow(L("Floating window background opacity"),
                                 detail: L("Higher values make the Floating Files background more solid. When Reduce Transparency is on in macOS, this has no effect and text and buttons stay legible.")) {
                         HStack(spacing: 14) {

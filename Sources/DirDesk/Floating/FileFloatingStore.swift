@@ -22,8 +22,8 @@ struct FileFloatingConfiguration: Codable, Equatable {
     var shortcutEnabled = true
     var shortcutLabel = "⌥⌘F"
     var hoverDelay = 0.15
-    var panelWidth = 760.0
-    var panelHeight = 400.0
+    var panelWidth = Double(TransitPlacement.standard.width)
+    var panelHeight = Double(TransitPlacement.standard.height)
     var lastDirectory: URL?
     var pinnedDirectories: [URL] = []
     /// Hot-zone settings per display (keyed by display name + edge).
@@ -116,7 +116,7 @@ enum KeyCodeNames {
 @MainActor
 final class GlobalHotKey {
     static let shared = GlobalHotKey()
-    enum Action: UInt32 { case floatingFiles = 1, search = 2 }
+    enum Action: UInt32 { case floatingFiles = 1, search = 2, projectFolders = 3 }
     private var references: [Action: EventHotKeyRef] = [:]
     private var actions: [Action: () -> Void] = [:]
     private var handler: EventHandlerRef?

@@ -26,7 +26,7 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             // Traffic lights and the sidebar toggle sit cleanly inside the top of the floating glass sidebar.
             Color.clear.frame(height: WorkspaceWindow.titleRowHeight - 6)
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 6.5) {
                         Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 19, height: 19)
@@ -43,8 +43,16 @@ struct SidebarView: View {
                     }
                 }
                 .padding(.horizontal, 8)
+                .padding(.top, 2)
                 .padding(.bottom, 12)
             }
+            .mask(
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 6)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 8)
+                }
+            )
             Rectangle()
                 .fill(Theme.hairline(dark: dark))
                 .frame(height: 0.5)
@@ -83,7 +91,16 @@ struct SidebarView: View {
                     } else {
                         cardShape.fill(dark ? Color.white.opacity(0.045) : Color.white.opacity(0.62))
                     }
-                    cardShape.strokeBorder(Theme.hairline(dark: dark), lineWidth: 0.5)
+                    cardShape.strokeBorder(
+                        LinearGradient(
+                            colors: dark
+                                ? [Color.white.opacity(0.20), Color.white.opacity(0.07), Color.white.opacity(0.04)]
+                                : [Color.white.opacity(0.75), Color.black.opacity(0.07), Color.black.opacity(0.05)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.65
+                    )
                 }
             }
         }
@@ -184,8 +201,8 @@ struct SidebarView: View {
                     Button(Self.builtInTitle(name)) { library.addBuiltInCommonPath(name) }
                         .disabled(library.commonPaths.contains(.builtIn(name)))
                 }
-            } label: { plusLabel }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } label: { SidebarPlusGlyph() }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help(L("Add to Common Paths")).accessibilityIdentifier("Sidebar.CommonPaths.Add")
         case .locations:
             // The original's ＋ lists the connection types; each opens Connect to Server with that type.
@@ -193,19 +210,19 @@ struct SidebarView: View {
                 ForEach(ConnectToServerSheet.protocolOrder, id: \.self) { kind in
                     Button(ConnectToServerSheet.menuTitle(kind)) { controller.presentConnectToServer(protocolKind: kind) }
                 }
-            } label: { plusLabel }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } label: { SidebarPlusGlyph() }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help(L("Add Network Location")).accessibilityIdentifier("Sidebar.Locations.Add")
         case .bookmarks:
             Menu {
                 Button(L("Add Current Folder")) { controller.addBookmarkForCurrentFolder() }
                 Button(L("New Bookmark Folder…")) { controller.newBookmarkFolder(parent: nil) }
                 Button(L("Manage Bookmarks…")) { controller.showBookmarkManager() }
-            } label: { plusLabel }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } label: { SidebarPlusGlyph() }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help(L("Add Bookmark")).accessibilityIdentifier("Sidebar.Bookmarks.Add")
         case .tags:
-            Button { controller.createSidebarTag() } label: { plusLabel }
+            Button { controller.createSidebarTag() } label: { SidebarPlusGlyph() }
                 .buttonStyle(.plain).help(L("Add Tag")).accessibilityIdentifier("Sidebar.Tags.Add")
         case .builtIn:
             EmptyView()
@@ -243,6 +260,7 @@ struct SidebarView: View {
                        selected: false, badge: transitCount == 0 ? nil : "\(transitCount)") {
                 controller.showFileTransit()
             }
+            .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: transitCount)
             .accessibilityIdentifier("FileTransit.WindowShortcut")
         }
         if !hidden.contains(.sharedFolder) {
@@ -449,6 +467,21 @@ struct SidebarView: View {
         case "pictures": L("Pictures")
         default: L("Home Folder")
         }
+    }
+}
+
+private struct SidebarPlusGlyph: View {
+    @State private var hovering = false
+
+    var body: some View {
+        Image(systemName: "plus")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(hovering ? .primary : .secondary)
+            .frame(width: 20, height: 20)
+            .background(Circle().fill(Color.primary.opacity(hovering ? 0.09 : 0)))
+            .contentShape(Circle())
+            .animation(WumiMotion.micro, value: hovering)
+            .onHover { hovering = $0 }
     }
 }
 

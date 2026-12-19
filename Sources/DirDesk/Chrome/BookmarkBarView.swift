@@ -5,12 +5,14 @@ import UniformTypeIdentifiers
 
 /// Bookmarks and workspace bar above the panes.
 struct BookmarkBarView: View {
+    @ObservedObject var activity = ActivityCenter.shared
     @ObservedObject var library = LibraryModel.shared
     @ObservedObject var app = AppModel.shared
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var workspaces = NamedWorkspaceLibrary.shared
     let controller: WorkspaceController
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("WumiProjectStrip") private var showsProjectStrip = true
     @State private var showingAllBookmarks = false
 
     var body: some View {
@@ -46,7 +48,15 @@ struct BookmarkBarView: View {
                         BookmarkChip(node: node, controller: controller)
                     }
                 }
+                .padding(.trailing, 10)
             }
+            .mask(
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 14)
+                }
+            )
 
             Spacer(minLength: 4)
 
@@ -72,24 +82,27 @@ struct BookmarkBarView: View {
                 }
                 Divider()
                 Button(L("Save Current Tab as Workspace…")) { controller.saveTabAsWorkspace() }
-                if model.activeTab.namedWorkspaceID != nil {
+                if let project = model.activeTab.namedWorkspaceID {
+                    ProjectMenu(model:model,controller:controller,id:project)
                     Button(L("Save Workspace")) { controller.saveBoundWorkspace() }
                 }
+                Toggle("显示项目栏",isOn:$showsProjectStrip)
+                FolderBridgeMenu()
+                Button(activity.enabled ? "关闭 Agent 活动" : "启用 Agent 活动") { ActivityCenter.shared.toggle() }
+                Button("活动详情 / 收起") { StatusItemController.shared.details() }.keyboardShortcut("j",modifiers:[.command,.option])
                 Button(L("Manage Workspaces…")) { controller.showWorkspaceManager() }
             } label: {
-                HStack(spacing: 4) {
-                    Image(nsImage: BookmarkBarGlyphs.workspace)
-                    Text(currentWorkspaceTitle).font(.system(size: 13))
-                }
-                .foregroundStyle(.primary)
+                WorkspaceMenuChip(title: currentWorkspaceTitle)
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
             .fixedSize()
-            .padding(.leading, 2.5)
+            .padding(.leading, 2)
             .accessibilityIdentifier("Workspaces.Menu")
         }
-        .padding(.leading, 22)
-        .padding(.trailing, 8)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
         .frame(height: 31)
         .background(Theme.bookmarkBarColor(preferences.bookmarkBarBackground, customRGB: preferences.bookmarkBarCustomRGB,
                                            dark: colorScheme == .dark))
@@ -104,6 +117,35 @@ struct BookmarkBarView: View {
             return workspace.name
         }
         return L("Workspace")
+    }
+}
+
+private struct WorkspaceMenuChip: View {
+    let title: String
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        HStack(spacing: 5) {
+            Image(nsImage: BookmarkBarGlyphs.workspace)
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 8.5)
+        .frame(height: 23)
+        .background(
+            Capsule()
+                .fill(Color.primary.opacity(hovering ? (dark ? 0.10 : 0.075) : 0))
+        )
+        .contentShape(Capsule())
+        .animation(WumiMotion.micro, value: hovering)
+        .onHover { hovering = $0 }
     }
 }
 

@@ -497,6 +497,7 @@ extension WorkspaceController {
     func saveBoundWorkspace() {
         guard let id = model.activeTab.namedWorkspaceID else { return }
         NamedWorkspaceLibrary.shared.update(id, tab: model.activeTab.state)
+        guard ProjectLibrary.shared.save(model,manual:true) else {presentError(ProjectLibrary.shared.warning);return}
         activePane.operationMessage = L("Workspace saved.")
         clearOperationMessage(after: 3)
     }
@@ -506,22 +507,19 @@ extension WorkspaceController {
             presentError(L("This workspace is no longer available."))
             return
         }
-        var state = workspace.tab
-        state.id = UUID()
-        state.namedWorkspaceID = workspace.id
-        state.panes = state.panes.map { pane in
-            var copy = pane
-            copy.id = UUID()
-            return copy
+        let existing = model.tabs.filter { $0.namedWorkspaceID == id }
+        if model.activeTab.namedWorkspaceID==id {return}
+        if let first = existing.first {
+            let active = ProjectLibrary.shared.storage.projects[id]?.scenes[model.windowID]?.active
+            model.selectTab(existing.first(where:{$0.id == active})?.id ?? first.id)
+            return
         }
-        state.activePaneID = state.panes.first?.id ?? state.activePaneID
-        if AppModel.shared.preferences.namedWorkspaceSwitchBehavior == .replaceCurrentTab {
-            let old = model.activeTabID
-            model.adoptTab(state)
-            _ = model.closeTab(old)
-        } else {
-            model.adoptTab(state)
-        }
+        let (tabs,index) = ProjectLibrary.shared.states(workspace,window:model.windowID)
+        guard !tabs.isEmpty, model.tabs.count + tabs.count <= WindowSession.maximumTabs else { presentError("无法恢复项目，请检查标签数量和现场数据"); return }
+        let old = model.activeTabID
+        for state in tabs { model.adoptTab(state) }
+        model.selectTab(tabs[index].id)
+        if AppModel.shared.preferences.namedWorkspaceSwitchBehavior == .replaceCurrentTab { _ = model.closeTab(old) }
     }
 
     static func dot(_ color: NSColor) -> NSImage {

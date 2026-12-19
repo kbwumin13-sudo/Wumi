@@ -66,27 +66,25 @@ public enum FileSorter {
         }
     }
 
-    /// Decorate-sort-undecorate: names, paths and text keys are converted once per item (as NSString, so the
+    /// Decorate-sort-undecorate: names and text keys are converted once per item (as NSString, so the
     /// Finder-style `localizedStandardCompare` runs without re-bridging), which keeps 100,000-item folders fast.
     public static func sort(_ items: [FileItem], options: FileSortOptions, kind: (FileItem) -> String = { _ in "" }) -> [FileItem] {
         struct Key {
             let pinned: Bool
             let folder: Bool
             let name: NSString
-            let path: NSString
             let text: NSString?
             let tagsEmpty: Bool
         }
         let keys: [Key] = items.map { item in
-            let path = item.url.path
             let text: NSString? = switch options.key {
             case .kind: kind(item) as NSString
             case .tags: item.tags.joined(separator: ",") as NSString
             case .fileExtension: item.fileExtension as NSString
             default: nil
             }
-            return Key(pinned: item.isBrowsableFolder && options.pinnedPaths.contains(path), folder: item.isBrowsableFolder,
-                       name: item.name as NSString, path: path as NSString, text: text, tagsEmpty: item.tags.isEmpty)
+            return Key(pinned: item.isBrowsableFolder && !options.pinnedPaths.isEmpty && options.pinnedPaths.contains(item.url.path), folder: item.isBrowsableFolder,
+                       name: item.name as NSString, text: text, tagsEmpty: item.tags.isEmpty)
         }
         func names(_ a: NSString, _ b: NSString) -> ComparisonResult {
             options.natural ? a.localizedStandardCompare(b as String) : a.compare(b as String, options: [.caseInsensitive, .diacriticInsensitive])
@@ -123,9 +121,16 @@ public enum FileSorter {
             if options.foldersFirst, a.folder != b.folder { return a.folder }
             var result = primary(i, j)
             if result == .orderedSame, options.key != .name { result = names(a.name, b.name) }
-            if result == .orderedSame { result = a.path.compare(b.path as String) }
+            if result == .orderedSame {
+                // Ordinary directories have distinct names. Only virtual lists
+                // and collating ties need the path as a final tie-breaker.
+                result = (items[i].url.path as NSString).compare(items[j].url.path)
+            }
             return options.ascending ? result == .orderedAscending : result == .orderedDescending
         }
+        // Already ordered results can share the directory snapshot until a
+        // subsequent metadata change. An index check also distinguishes hard links.
+        if order.elementsEqual(items.indices) { return items }
         return order.map { items[$0] }
     }
 }

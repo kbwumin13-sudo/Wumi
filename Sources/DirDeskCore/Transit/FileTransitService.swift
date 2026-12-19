@@ -12,6 +12,7 @@ public final class FileTransitService {
     public enum LoadNotice: Equatable, Sendable {
         /// The saved data could not be read; the shelf started empty.
         case unreadableDataReplaced
+        case storageUnavailable
         /// A newer schema version saved the data; the shelf is empty and read-only and the file stays untouched.
         case newerVersion(Int)
         /// Damaged records were left out.
@@ -49,6 +50,9 @@ public final class FileTransitService {
         case .unreadable:
             loadNotice = .unreadableDataReplaced
             try? repository.save(shelf, at: clock())
+        case .inaccessible:
+            isReadOnly = true
+            loadNotice = .storageUnavailable
         case .newerVersion(let version):
             isReadOnly = true
             loadNotice = .newerVersion(version)
@@ -206,7 +210,7 @@ public final class FileTransitService {
         guard shelf.liveManagedBytes + needed <= limits.maximumManagedBytes else { throw FileTransitError.managedStorageFull }
         if shelf.liveManagedBytes + shelf.retainedManagedBytes + needed > limits.maximumManagedBytes {
             let purged = shelf.purgeRemovedContent(keepingAtMost: limits.maximumManagedBytes - needed)
-            repository.deleteManagedContent(of: purged)
+            pendingRemoval.append(contentsOf: purged.filter(\.isManaged))
             historyChanged = historyChanged || !purged.isEmpty
         }
         pending = needed
@@ -279,7 +283,7 @@ public final class FileTransitService {
 
     private func removeRecords(_ ids: Set<UUID>, into change: inout FileTransitChange) {
         let result = shelf.remove(ids, at: clock(), limits: limits)
-        repository.deleteManagedContent(of: result.purged)
+        pendingRemoval.append(contentsOf: result.purged.filter(\.isManaged))
         change.removed = result.removed.map(\.id)
         persist(&change)
     }
@@ -319,9 +323,17 @@ public final class FileTransitService {
         return change
     }
 
+    // The previous on-disk shelf owns its undo files until atomic replacement succeeds.
+    // Keep the in-memory changes available for retry on the next save.
+    private var pendingRemoval: [FileTransitItem] = []
+
     private func persist(_ change: inout FileTransitChange) {
         do {
             try repository.save(shelf, at: clock())
+            if !pendingRemoval.isEmpty {
+                repository.deleteManagedContent(of: pendingRemoval)
+                pendingRemoval.removeAll()
+            }
         } catch {
             change.saveFailed = true
         }

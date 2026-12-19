@@ -40,6 +40,35 @@ final class FileTransitStore: ObservableObject {
     @Published var expandedStacks: Set<UUID> = []
     /// Selected tiles: record IDs, or stack IDs for collapsed stacks.
     @Published var selection: Set<UUID> = []
+    @Published var collection:UUID? {
+        didSet {if oldValue != collection {selection=[]; expandedStacks=[]}}
+    }
+    private func unreferenced(_ ids:Set<UUID>)->Set<UUID> {
+        let library=ProjectLibrary.shared
+        let projects=library.storage.projects
+        let groups=NamedWorkspaceLibrary.shared.workspaces.compactMap {projects[$0.id]?.transit}
+        return TransitMembership.eligible(ids,protectedBy:groups,readOnly:library.readOnly || NamedWorkspaceLibrary.shared.unreadable)
+    }
+    var visibleItems:[FileTransitItem] {
+        guard let collection else {return items}
+        let ids=ProjectLibrary.shared.storage.projects[collection]?.transit ?? []
+        return items.filter{ids.contains($0.id)}
+    }
+    var visibleStacks:[FileTransitStack] {
+        collection == nil ? stacks : FileTransitShelf(items:visibleItems).stacks
+    }
+    private func unlink(_ ids:Set<UUID>,from project:UUID) {
+        guard ProjectLibrary.shared.change(project, { $0.transit=($0.transit ?? []).subtracting(ids) }) else {
+            showError("项目记录未能保存，已保留原暂存项")
+            return
+        }
+        if collection == project { selection.subtract(ids) }
+    }
+    private func finishTransfer(_ ids:Set<UUID>,project:UUID?) {
+        if let project {unlink(ids.intersection(items.filter{!$0.isLocked}.map(\.id)),from:project);return}
+        let free=unreferenced(ids)
+        if !free.isEmpty {perform { $0.completeTransfer(of:free) }}
+    }
     @Published var isDropTargeted = false
 
     let managedRoot: URL
@@ -49,6 +78,7 @@ final class FileTransitStore: ObservableObject {
     private var stickyNotice: Notice?
     private var pendingLoadMessage: String?
     private var noticeExpiry: DispatchWorkItem?
+    private var exportCollection:UUID?
     private var exportCancel: OperationCenter.CancelFlag?
     /// The shelf's AppKit container: first responder for keys, Quick Look and drops.
     weak var shelfView: TransitShelfContainerView?
@@ -111,7 +141,7 @@ final class FileTransitStore: ObservableObject {
     // MARK: Running operations
 
     /// Runs `work` on the File Transit queue, then publishes the shelf and reports what happened.
-    private func perform(_ work: @escaping @Sendable (FileTransitService) -> FileTransitChange) {
+    private func perform(project: UUID? = nil, matching:Set<String>=[], imported: (@MainActor @Sendable (UUID) -> Void)? = nil, _ work: @escaping @Sendable (FileTransitService) -> FileTransitChange) {
         let box = self.box
         queue.async {
             guard let service = box.service else { return }
@@ -120,6 +150,15 @@ final class FileTransitStore: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.apply(shelf, readOnly: readOnly)
+                    if let project, NamedWorkspaceLibrary.shared.workspaces.contains(where:{$0.id==project}) {
+                        let ids=Set(change.added).union(shelf.items.filter { item in item.originalPath.map{matching.contains($0)} ?? false }.map(\.id))
+                        if !ids.isEmpty {
+                            let linked = ProjectLibrary.shared.change(project) { $0.transit = ($0.transit ?? []).union(ids) }
+                            if linked, self.collection == project { self.selection = ids }
+                            if !linked { self.showError("文件已暂存到全部，未能关联项目") }
+                        }
+                    }
+                    if let id = change.added.first { imported?(id) }
                     self.report(change)
                 }
             }
@@ -158,12 +197,13 @@ final class FileTransitStore: ObservableObject {
         case .itemMissing: L("That item has already left File Transit.")
         case .stackMissing: L("That stack has already left File Transit.")
         case .nothingToRestore: L("Nothing was removed recently.")
-        case .readOnly: Self.readOnlyMessage
+        case .readOnly: shared.readOnlyMessage
         }
     }
 
-    private static var readOnlyMessage: String {
-        L("A newer Wumi version saved this File Transit data. It is kept as is, so File Transit is read-only here.")
+    private var readOnlyMessage: String {
+        if let stickyNotice { return stickyNotice.message }
+        return L("A newer Wumi version saved this File Transit data. It is kept as is, so File Transit is read-only here.")
     }
 
     /// Load problems are reported once the shelf is on screen, so the message is not missed while it is hidden.
@@ -171,8 +211,11 @@ final class FileTransitStore: ObservableObject {
         switch notice {
         case .unreadableDataReplaced?:
             pendingLoadMessage = L("File Transit started empty because its saved data could not be read.")
+        case .storageUnavailable?:
+            stickyNotice = Notice(message: "暂存记录目前无法读取，已停止写入，请检查存储位置。", isError: true, isSticky: true)
+            self.notice = stickyNotice
         case .newerVersion?:
-            stickyNotice = Notice(message: Self.readOnlyMessage, isError: true, isSticky: true)
+            stickyNotice = Notice(message: readOnlyMessage, isError: true, isSticky: true)
             self.notice = stickyNotice
         case .invalidRecordsDropped?:
             pendingLoadMessage = L("Some File Transit records were damaged and have been left out.")
@@ -236,6 +279,23 @@ final class FileTransitStore: ObservableObject {
     // MARK: Adding
 
     /// Adds files and folders where they are (menus, Lightning Search, the open panel).
+    func importVerifiedCopy(_ copy: URL, project: UUID?, imported: (@MainActor @Sendable (UUID) -> Void)? = nil) {
+        let directory = copy.deletingLastPathComponent()
+        guard UUID(uuidString:directory.lastPathComponent) != nil,
+              directory.deletingLastPathComponent().standardizedFileURL.path == FileManager.default.temporaryDirectory.standardizedFileURL.path else { return }
+        perform(project:project, imported:imported) { service in
+            defer {
+                try? FileManager.default.removeItem(at:copy)
+                _ = rmdir(directory.path)
+            }
+            return service.add([.receivedFile(copy)])
+        }
+    }
+
+    func add(_ urls:[URL],project:UUID?) {
+        guard !urls.isEmpty else {return}
+        perform(project:project,matching:Set(urls.map{$0.standardizedFileURL.path})){$0.add(urls.map { .file($0) })}
+    }
     func add(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         add(sources: urls.map { .file($0) })
@@ -243,7 +303,8 @@ final class FileTransitStore: ObservableObject {
 
     func add(sources: [FileTransitSource], stackID: UUID? = nil) {
         guard !sources.isEmpty else { return }
-        perform { $0.add(sources, stackID: stackID) }
+        let matching=Set(sources.compactMap { source -> String? in if case .file(let url)=source {return url.standardizedFileURL.path};return nil })
+        perform(project:collection,matching:matching) { $0.add(sources, stackID: stackID) }
     }
 
     /// Takes in a drop, a paste or a drop on the menu bar icon: files and folders are referenced, promised files,
@@ -251,7 +312,7 @@ final class FileTransitStore: ObservableObject {
     @discardableResult
     func importPasteboard(_ pasteboard: NSPasteboard) -> Bool {
         guard !isReadOnly else {
-            showError(Self.readOnlyMessage)
+            showError(readOnlyMessage)
             return false
         }
         let content = TransitPasteboard.read(pasteboard)
@@ -269,6 +330,7 @@ final class FileTransitStore: ObservableObject {
     /// joins the drop's stack once it has arrived.
     private func receive(_ receivers: [NSFilePromiseReceiver], stackID: UUID) {
         let repository = FileTransitRepository(rootURL: rootURL)
+        let target=collection
         let operations = OperationQueue()
         operations.qualityOfService = .userInitiated
         for receiver in receivers {
@@ -283,7 +345,7 @@ final class FileTransitStore: ObservableObject {
                         if error != nil {
                             self.showError(Self.message(for: .importFailed))
                         } else {
-                            self.add(sources: [.receivedFile(url)], stackID: stackID)
+                            self.perform(project:target) { $0.add([.receivedFile(url)],stackID:stackID) }
                         }
                     }
                 }
@@ -292,7 +354,7 @@ final class FileTransitStore: ObservableObject {
     }
 
     func presentAddPanel() {
-        guard !isReadOnly else { return showError(Self.readOnlyMessage) }
+        guard !isReadOnly else { return showError(readOnlyMessage) }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -318,11 +380,14 @@ final class FileTransitStore: ObservableObject {
 
     func remove(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
-        perform { $0.remove(ids) }
+        if let collection {unlink(ids,from:collection);return}
+        let free=unreferenced(ids)
+        if free.count<ids.count {showStatus("保留项目仍在使用的文件，请先从项目中移出")}
+        if !free.isEmpty {perform { $0.remove(free) }}
     }
 
     func removeStack(_ stackID: UUID) {
-        perform { $0.removeStack(stackID) }
+        remove(Set(visibleItems.filter{$0.stackID==stackID}.map(\.id)))
     }
 
     func toggleLock(_ id: UUID) {
@@ -335,7 +400,7 @@ final class FileTransitStore: ObservableObject {
     }
 
     func clearUnlocked() {
-        perform { $0.clearUnlocked() }
+        remove(Set(visibleItems.filter{!$0.isLocked}.map(\.id)))
     }
 
     func restoreRecentlyRemoved() {
@@ -366,7 +431,7 @@ final class FileTransitStore: ObservableObject {
     }
 
     func stack(_ id: UUID) -> FileTransitStack? {
-        stacks.first { $0.id == id }
+        visibleStacks.first { $0.id == id }
     }
 
     func fileURL(_ item: FileTransitItem) -> URL? {
@@ -375,12 +440,12 @@ final class FileTransitStore: ObservableObject {
 
     /// Record IDs for tile IDs (a stack ID stands for all of its records).
     func recordIDs(forTiles tiles: Set<UUID>) -> [UUID] {
-        items.filter { tiles.contains($0.id) || tiles.contains($0.stackID) }.map(\.id)
+        visibleItems.filter { tiles.contains($0.id) || tiles.contains($0.stackID) }.map(\.id)
     }
 
     /// Cards in display order: a stack card, followed by its records' cards while it is expanded.
     var visibleTileIDs: [UUID] {
-        stacks.flatMap { stack -> [UUID] in
+        visibleStacks.flatMap { stack -> [UUID] in
             guard stack.isGroup else { return stack.items.map(\.id) }
             return [stack.id] + (expandedStacks.contains(stack.id) ? stack.items.map(\.id) : [])
         }
@@ -453,12 +518,14 @@ final class FileTransitStore: ObservableObject {
             return
         }
         previewURLs = urls
+        // A passive drop must not take focus. An explicit preview does need
+        // the shelf in the responder chain, even when another pane was key.
+        view.window?.makeKeyAndOrderFront(nil)
         view.window?.makeFirstResponder(view)
-        if QLPreviewPanel.sharedPreviewPanelExists(), panel.isVisible {
-            panel.reloadData()
-        } else {
-            panel.makeKeyAndOrderFront(nil)
-        }
+        panel.updateController()
+        if !panel.isVisible {panel.makeKeyAndOrderFront(nil)}
+        panel.reloadData()
+        panel.currentPreviewItemIndex=0
     }
 
     /// Shows the share menu next to `view`, or at the pointer in the shelf when no view is given.
@@ -519,7 +586,7 @@ final class FileTransitStore: ObservableObject {
     }
 
     func copyAll() {
-        copyToClipboard(items.map(\.id))
+        copyToClipboard(visibleItems.map(\.id))
     }
 
     // MARK: Export
@@ -565,6 +632,7 @@ final class FileTransitStore: ObservableObject {
         let records = self.records(ids)
         guard !records.isEmpty else { return showError(Self.message(for: .itemMissing)) }
         let flag = OperationCenter.CancelFlag()
+        exportCollection=collection
         exportCancel = flag
         exportProgress = ExportProgress(completed: 0, total: records.count)
         let root = managedRoot
@@ -597,7 +665,7 @@ final class FileTransitStore: ObservableObject {
         }
         if clearAfterwards, exported > 0 {
             let ids = report.exportedIDs
-            perform { $0.completeTransfer(of: ids) }
+            finishTransfer(ids,project:exportCollection)
         }
     }
 
@@ -627,10 +695,10 @@ final class FileTransitStore: ObservableObject {
     /// (they stay restorable); a copy drop keeps them. A cancelled drag deletes its clones at once; otherwise they are
     /// kept for six hours — a destination may copy in the background or open the file in place — and a clone that
     /// was edited meanwhile is never deleted.
-    func finishDrag(_ preparation: FileTransitDragPreparation, operation: NSDragOperation) {
+    func finishDrag(_ preparation: FileTransitDragPreparation, operation: NSDragOperation, sourceProject: UUID?) {
         if operation.contains(.move), preparation.allowsMove {
             let moved = Set(preparation.files.map(\.itemID))
-            perform { $0.completeTransfer(of: moved) }
+            finishTransfer(moved,project:sourceProject)
         }
         let delay: TimeInterval = operation.isEmpty ? 0 : 6 * 3600
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {

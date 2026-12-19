@@ -156,6 +156,8 @@ public final class IndexService: @unchecked Sendable {
     // scanning the other lane's prefix again after each completion.
     private var pendingLowerBounds: [ContentPool:Int64] = [:]
     private var rootsNeedRefresh = true
+    // Protected by the lifecycle lock and replaced with each refreshed root set.
+    private var eventRootPaths: [String:String] = [:]
     private var currentRoots: [IndexedRoot] = []
     public convenience init(database: SearchDatabase, ignoredPaths: [String] = [], extractionWorker: URL? = nil) {
         self.init(database:database,ignoredPaths:ignoredPaths,extractor: { url,cancelled in
@@ -307,13 +309,13 @@ public final class IndexService: @unchecked Sendable {
     private func enqueue(_ plan: (TimeInterval, DispatchWorkItem)?) {
         if let (delay,item)=plan { scheduling.enqueue(work,delay,item) }
     }
-    private func wakeWork(refreshRoots: Bool = true) {
+    private func wakeWork(refreshRoots: Bool = true, advanceScheduled: Bool = false) {
         let plan=locked { () -> (TimeInterval, DispatchWorkItem)? in
             guard !stopped else {return nil}
             if refreshRoots {rootsNeedRefresh=true}
             requested=true
             guard !executing,canRunLocked else { return nil }
-            if !refreshRoots && scheduledWork != nil {return nil}
+            if !refreshRoots && !advanceScheduled && scheduledWork != nil {return nil}
             // An event or manual request can bring forward a delayed refresh.
             return prepareRunLocked(after:0)
         }
@@ -443,9 +445,13 @@ public final class IndexService: @unchecked Sendable {
     /// Called by the watcher, and exposed internally for deterministic fixtures.
     /// Event IDs are checkpointed only together with their durable dirty scopes.
     func receiveEvents(_ events: [FileChangeEvent]) {
-        // Resolve each root and each event path once, before taking the lock:
-        // resolution walks the file system, and the scan checks the lock per file.
-        let rootPaths=locked { state.roots.mapValues(\.path) }.mapValues(IndexPathFilter.canonicalPath)
+        guard !events.isEmpty else { return }
+        let ordinary = events.allSatisfy(\.isOrdinaryFileChange)
+        let cached = locked { ordinary && !rootsNeedRefresh ? eventRootPaths : [:] }
+        // Resolve potentially changed aliases outside the scan lock.
+        let rootPaths = cached.isEmpty
+            ? locked { state.roots.mapValues(\.path) }.mapValues(IndexPathFilter.canonicalPath)
+            : cached
         let filter=IndexPathFilter(ignoredPaths:ignoredPaths)
         let resolved=events.map { event -> (event: FileChangeEvent, path: String, ignored: Bool) in
             let path=IndexPathFilter.canonicalPath(event.path)
@@ -453,7 +459,7 @@ public final class IndexService: @unchecked Sendable {
         }
         locked {
             guard !stopped else {return}
-            rootsNeedRefresh=true
+            if !ordinary { rootsNeedRefresh=true }
             // FSEvents may coalesce/reorder IDs within one callback. Test
             // against the checkpoint from before this batch, not an ID
             // advanced by another path in the same callback.
@@ -513,7 +519,10 @@ public final class IndexService: @unchecked Sendable {
         control.async { [weak self] in
             guard let self, self.debounce == nil, !self.locked({self.stopped}) else { return }
             let item=DispatchWorkItem { [weak self] in
-                guard let self else { return };self.debounce=nil;self.wakeWork()
+                guard let self else { return };self.debounce=nil
+                // Keep priority over a scheduled maintenance pass without
+                // turning every file write into a volume enumeration.
+                self.wakeWork(refreshRoots:false,advanceScheduled:true)
             }
             // The stream already batches for 500 ms. Coalesce adjacent
             // callbacks without adding a second of latency to each change.
@@ -564,7 +573,11 @@ public final class IndexService: @unchecked Sendable {
             if root != existing {try database.saveRoot(root)}
             refreshed.append(root)
         }
+        let canonical = Dictionary(uniqueKeysWithValues: refreshed.map {
+            ($0.id, IndexPathFilter.canonicalPath($0.path))
+        })
         try locked {
+            eventRootPaths = canonical
             let oldRootCount=state.roots.count
             state.roots=state.roots.filter { ids.contains($0.key) }
             unfoldedPendingRoots.formIntersection(ids)

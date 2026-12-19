@@ -6,10 +6,14 @@ set -euo pipefail
 cd "${0:A:h}/.."
 
 CONFIG="${1:-release}"
-VERSION="${DIRDESK_VERSION:-1.3.3}"
+VERSION="${DIRDESK_VERSION:-1.4.0}"
 BUILD_NUMBER="${DIRDESK_BUILD:-$(date +%Y%m%d%H%M)}"
 
-swift build -c "$CONFIG" --product DirDesk
+build_flags=()
+if [[ "${WUMI_ACCEPTANCE:-0}" == 1 ]]; then
+  build_flags+=(-Xswiftc -DWUMI_ACCEPTANCE)
+fi
+swift build -c "$CONFIG" --product DirDesk "${build_flags[@]}"
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 swift build --package-path Vendor/Miji -c "$CONFIG" --product miji-extract
 MIJI_BIN_DIR="$(swift build --package-path Vendor/Miji -c "$CONFIG" --show-bin-path)"
@@ -19,6 +23,18 @@ APP="${DIRDESK_APP_PATH:-build/Wumi.app}"
 mkdir -p build
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers" "$APP/Contents/Resources/Licenses"
+mkdir -p "$APP/Contents/Frameworks"
+rustc --edition=2021 --crate-type cdylib -C opt-level=3 -C panic=abort Vendor/SyrtisBilling/billing.rs -o "$APP/Contents/Frameworks/libWumiBilling.dylib"
+cp -R Resources/ServiceIcons "$APP/Contents/Resources/"
+# Include the BSD-licensed decoder for compressed DeepSeek Harness session logs.
+for zroot in /opt/homebrew/opt/zstd /usr/local/opt/zstd; do
+  if [[ -f "$zroot/lib/libzstd.1.dylib" && -f "$zroot/LICENSE" ]]; then
+    mkdir -p "$APP/Contents/Frameworks"
+    cp -L "$zroot/lib/libzstd.1.dylib" "$APP/Contents/Frameworks/libzstd.1.dylib"
+    cp "$zroot/LICENSE" "$APP/Contents/Resources/Licenses/Zstandard-BSD.txt"
+    break
+  fi
+done
 cp "$BIN_DIR/DirDesk" "$APP/Contents/MacOS/DirDesk"
 cp "$MIJI_BIN_DIR/miji-extract" "$APP/Contents/Helpers/miji-extract"
 cp Vendor/Miji/LICENSE "$APP/Contents/Resources/Licenses/Miji-MIT.txt"
@@ -50,6 +66,10 @@ cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # so privacy grants persist. Fall back to ad-hoc signing when it is absent.
 if [[ -z "${SIGN_IDENTITY:-}" ]] && security find-identity -p codesigning 2>/dev/null | grep -qF '"DirDesk Local Signing"'; then
   SIGN_IDENTITY="DirDesk Local Signing"
+fi
+codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$APP/Contents/Frameworks/libWumiBilling.dylib"
+if [[ -f "$APP/Contents/Frameworks/libzstd.1.dylib" ]]; then
+  codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$APP/Contents/Frameworks/libzstd.1.dylib"
 fi
 codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$APP/Contents/Helpers/miji-extract"
 codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$APP"

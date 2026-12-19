@@ -171,7 +171,7 @@ public enum DirectoryLoader {
            var fast = FastDirectoryReader.read(directory, limit: policy.maximumItems, isCancelled: isCancelled) {
             // Tags need one extended-attribute read per item (about 30 µs each), so very large folders get them later.
             let deferTags = fast.items.count > tagInlineLimit
-            if !deferTags { fillTags(&fast.items) }
+            if !deferTags { fillTags(&fast.items, isCancelled: isCancelled) }
             return DirectoryLoadResult(items: fast.items, truncated: fast.total > policy.maximumItems, tagsPending: deferTags)
         }
         let urls: [URL]
@@ -207,7 +207,7 @@ public enum DirectoryLoader {
     /// Reads Finder tags for items loaded without them.
     public static func fillTags(_ items: inout [FileItem], isCancelled: () -> Bool = { false }) {
         for index in items.indices {
-            if index % 2000 == 0, isCancelled() { return }
+            if index % 64 == 0, isCancelled() { return }
             if let tags = FinderTagReader.tags(atPath: items[index].url.path, followLinks: items[index].isSymbolicLink) {
                 items[index].tags = tags
             }

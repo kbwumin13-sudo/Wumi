@@ -27,6 +27,7 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
     weak var appDelegate: AppDelegate?
     private var cancellables: Set<AnyCancellable> = []
     private var visibilityGeneration = 0
+    private var menuTracking=false
     /// "Keep Open": when off, the window hides as soon as another window or app takes focus.
     @Published var keepsOpen = false
 
@@ -40,6 +41,12 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
         pane = PaneRuntime(directory: start, configuration: configuration)
         super.init()
         pane.onStateChange = { [weak self] in self?.persistLocation() }
+        NotificationCenter.default.publisher(for:NSMenu.didBeginTrackingNotification).sink { [weak self] _ in
+            self?.menuTracking=true
+        }.store(in:&cancellables)
+        NotificationCenter.default.publisher(for:NSMenu.didEndTrackingNotification).sink { [weak self] _ in
+            self?.menuTracking=false
+        }.store(in:&cancellables)
     }
 
     var isVisible: Bool { panel?.isVisible ?? false }
@@ -61,29 +68,92 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
         isVisible ? hide() : show()
     }
 
-    /// Opens with the window's top-left just under `anchor` (the menu bar icon), emerging downward.
-    func show(below anchor: NSRect) {
-        if panel == nil { buildPanel() }
-        guard let panel, let screen = NSScreen.screens.first(where: { $0.frame.intersects(anchor) }) ?? NSScreen.main else {
-            show()
-            return
-        }
-        let visible = screen.visibleFrame
-        var origin = NSPoint(x: anchor.minX, y: min(anchor.minY, visible.maxY) - panel.frame.height)
-        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - panel.frame.width - 8)
-        presentPanel(panel, at: origin, slideOffset: NSPoint(x: 0, y: 14))
-    }
-
     func show() {
+        dropAccepted(); collecting=false
         if panel == nil { buildPanel() }
         guard let panel else { return }
         let origin = restingOrigin(for: panel)
         presentPanel(panel, at: origin, slideOffset: edgeSlideOffset())
     }
 
-    private func presentPanel(_ panel: FloatingFilesPanel, at targetOrigin: NSPoint, slideOffset: NSPoint) {
+    @Published var dropGeneration = 0
+    private(set) var collecting=false
+    @Published private(set) var mediumSize=true
+    private var previousLargeSize:NSSize?
+    func toggleSize() {
+        guard let panel else { return }
+        let current = panel.frame
+        if !mediumSize { previousLargeSize = current.size }
+        let next = mediumSize ? (previousLargeSize ?? TransitPlacement.large) : TransitPlacement.standard
+        let bounds = panel.screen?.visibleFrame ?? current
+        let target = NSRect(origin: Self.topOrigin(in: bounds, size: next), size: next)
+        mediumSize = next.width < 680
+        let animator = springAnimator ?? {
+            let created = WumiWindowSpringAnimator(window: panel)
+            springAnimator = created
+            return created
+        }()
+        animator.animate(
+            to: target,
+            alpha: resolvedOpacity(),
+            response: 0.28,
+            dampingRatio: 0.86
+        ) { [weak self] in
+            self?.persistPanelSize()
+        }
+    }
+    private var dragWatch:Timer?
+    func dropAccepted() {
+        dragWatch?.invalidate()
+        dragWatch=nil
+    }
+    func showCollection(at point:NSPoint?=nil,dragging:Bool=false) {
+        if panel==nil {buildPanel()}
+        guard let panel else {return}
+        let point=point ?? NSEvent.mouseLocation
+        let original=panel.isVisible && !panel.ignoresMouseEvents && panel.screen?.frame.contains(point)==true
+        dropGeneration += 1
+        dropAccepted()
+        collecting=true
+        if original && dragging {return}
+        guard let frame=(NSScreen.screens.first{$0.frame.contains(point)} ?? NSScreen.main)?.visibleFrame else {return}
+        let origin=Self.topOrigin(in:frame,size:panel.frame.size)
+        presentPanel(panel,at:origin,slideOffset:.zero,passive:dragging)
+        if dragging && !original {
+            let timer=Timer(timeInterval:0.08,repeats:true){ [weak self] t in
+                MainActor.assumeIsolated {
+                    guard let self else {t.invalidate();return}
+                    guard NSEvent.pressedMouseButtons & 1 == 0 else {return}
+                    t.invalidate()
+                    let generation=self.visibilityGeneration
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.16){[weak self] in
+                        guard let self,self.visibilityGeneration==generation,self.dragWatch != nil else {return}
+                        self.dropAccepted()
+                        self.hide()
+                    }
+                }
+            }
+            dragWatch=timer
+            RunLoop.main.add(timer,forMode:.common)
+        }
+    }
+    func showStaging(passive:Bool=false) {
+        dropAccepted(); collecting=false
+        if panel == nil { buildPanel() }
+        dropGeneration += 1
+        if passive,let panel { presentPanel(panel,at:restingOrigin(for:panel),slideOffset:.zero,passive:true) }
+        else {show()}
+    }
+    func receiveDrag(at point:NSPoint?=nil) {
+        if dragWatch == nil {showCollection(at:point,dragging:true)}
+    }
+    func didTransfer(_ operation:NSDragOperation) {
+        guard collecting,!keepsOpen,!operation.isEmpty else {return}
+        hide()
+    }
+    private func presentPanel(_ panel: FloatingFilesPanel, at targetOrigin: NSPoint, slideOffset: NSPoint, passive:Bool = false) {
         visibilityGeneration &+= 1
-        if pane.loadState == .idle { pane.load() }
+        if !collecting && pane.loadState == .idle { pane.load() }
         let targetAlpha = resolvedOpacity()
         let targetFrame = NSRect(origin: targetOrigin, size: panel.frame.size)
         let wasVisible = panel.isVisible && panel.alphaValue > 0.05
@@ -103,17 +173,18 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
         // leave it outside the compositor on its first presentation.
         panel.alphaValue = targetAlpha
         panel.ignoresMouseEvents = false
-        NSApp.unhideWithoutActivation()
-        panel.makeKeyAndOrderFront(nil)
+        if passive { panel.orderFrontRegardless() }
+        else { NSApp.unhideWithoutActivation(); panel.makeKeyAndOrderFront(nil) }
         animator.animate(to: targetFrame, alpha: targetAlpha, response: 0.27, dampingRatio: 0.84)
         updateSizeObservation()
-        activateApp()
+        if !passive { activateApp() }
         appDelegate?.watcherHub.refresh()
         // The Staging tab rechecks its files (they may have moved while the window was hidden).
         if FileTransitStore.shared.shelfView?.window != nil { FileTransitStore.shared.shelfDidAppear() }
     }
 
     func hide() {
+        dropAccepted()
         guard let panel, panel.isVisible, !panel.ignoresMouseEvents else {
             updateSizeObservation()
             return
@@ -145,13 +216,7 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
         }
     }
 
-    private func edgeSlideOffset() -> NSPoint {
-        switch AppModel.shared.preferences.fileTransitDockEdge {
-        case .top: NSPoint(x: 0, y: 16)
-        case .left: NSPoint(x: -20, y: 0)
-        case .right: NSPoint(x: 20, y: 0)
-        }
-    }
+    private func edgeSlideOffset() -> NSPoint { NSPoint(x:0,y:16) }
 
     private func resolvedOpacity() -> CGFloat {
         let opacity = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : AppModel.shared.preferences.fileTransitPanelOpacity
@@ -167,12 +232,14 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false
+        panel.isMovable=false
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.minSize = NSSize(width: 520, height: 280)
+        panel.minSize = NSSize(width: 560, height: 280)
+        mediumSize=configuration.panelWidth<680
         panel.delegate = self
         panel.isReleasedWhenClosed = false
         panel.identifier = NSUserInterfaceItemIdentifier("DirDesk.FloatingFiles")
@@ -181,10 +248,11 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
         applyOpacity()
         AppModel.shared.$configuration.sink { [weak self] _ in self?.applyOpacity() }.store(in: &cancellables)
         FileFloatingStore.shared.$configuration.sink { [weak self] configuration in
-            guard let self, let panel = self.panel, !panel.inLiveResize else { return }
-            let size = NSSize(width: configuration.panelWidth, height: configuration.panelHeight)
+            guard let self, let panel = self.panel, !panel.inLiveResize, !(self.springAnimator?.isAnimating ?? false) else { return }
+            self.mediumSize = configuration.panelWidth < 680
+            let size = NSSize(width: max(560, configuration.panelWidth), height: configuration.panelHeight)
             if panel.frame.size != size {
-                panel.setFrame(NSRect(x: panel.frame.minX, y: panel.frame.maxY - size.height, width: size.width, height: size.height), display: true)
+                panel.setFrame(NSRect(x: (panel.screen?.visibleFrame.midX ?? panel.frame.midX) - size.width / 2, y: (panel.screen?.visibleFrame.maxY ?? panel.frame.maxY) - size.height, width: size.width, height: size.height), display: true)
             }
         }.store(in: &cancellables)
         self.panel = panel
@@ -198,10 +266,10 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
 
     func windowDidResignKey(_ notification: Notification) {
         // Sheets (settings) and open panels keep it visible; otherwise an unpinned window steps aside.
-        guard !keepsOpen, let panel, panel.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        guard !collecting,!keepsOpen, !menuTracking, let panel, panel.attachedSheet == nil, NSApp.modalWindow == nil else { return }
         let generation = visibilityGeneration
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.visibilityGeneration == generation, !self.keepsOpen,
+            guard let self, self.visibilityGeneration == generation, !self.keepsOpen, !self.menuTracking,
                   let panel = self.panel, !panel.isKeyWindow, panel.attachedSheet == nil, NSApp.modalWindow == nil else { return }
             if NSApp.keyWindow?.identifier?.rawValue == "SuperPreview.Window" { return }
             // Quick Look opened from this window (Staging or the folder browser) keeps it open.
@@ -214,18 +282,23 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
 
     var panelFrame: NSRect { panel?.frame ?? .zero }
 
-    /// Bottom-left grip: dragging left/down grows the window while its top-right corner stays put.
+    /// The grip resizes around the center of the display’s upper edge.
     func resizePanel(from start: NSRect, by translation: CGSize) {
         guard let panel else { return }
         let width = max(panel.minSize.width, start.width - translation.width)
         let height = max(panel.minSize.height, start.height + translation.height)
-        panel.setFrame(NSRect(x: start.maxX - width, y: start.maxY - height, width: width, height: height), display: true)
+        let visible=panel.screen?.visibleFrame ?? start
+        let size=NSSize(width:min(width,visible.width),height:min(height,visible.height))
+        panel.setFrame(NSRect(origin:Self.topOrigin(in:visible,size:size),size:size),display:true)
     }
 
     func persistPanelSize() {
+
         guard let frame = panel?.frame else { return }
-        FileFloatingStore.shared.configuration.panelWidth = frame.width
-        FileFloatingStore.shared.configuration.panelHeight = frame.height
+        var config=FileFloatingStore.shared.configuration
+        config.panelWidth=frame.width
+        config.panelHeight=frame.height
+        FileFloatingStore.shared.configuration=config
     }
 
     @ViewBuilder
@@ -282,19 +355,19 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
     private func restingOrigin(for panel: NSWindow) -> NSPoint {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens[0]
-        let visible = screen.visibleFrame
-        let size = panel.frame.size
-        // Top: centred, its top edge right on the menu bar, as the original opens it from the sidebar.
-        var origin = NSPoint(x: visible.midX - size.width / 2, y: visible.maxY - size.height)
-        switch AppModel.shared.preferences.fileTransitDockEdge {
-        case .top: break
-        case .left: origin = NSPoint(x: visible.minX + 8, y: visible.midY - size.height / 2)
-        case .right: origin = NSPoint(x: visible.maxX - size.width - 8, y: visible.midY - size.height / 2)
-        }
-        return origin
+        return Self.topOrigin(in:screen.visibleFrame,size:panel.frame.size)
     }
 
-    func windowDidEndLiveResize(_ notification: Notification) { persistPanelSize() }
+    static func topOrigin(in frame:NSRect,size:NSSize)->NSPoint {
+        TransitPlacement.top(in:frame,size:size)
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        if let panel,let frame=panel.screen?.visibleFrame {
+            panel.setFrameOrigin(Self.topOrigin(in:frame,size:panel.frame.size))
+        }
+        persistPanelSize()
+    }
 
     private func persistLocation() {
         if let directory = pane.currentDirectory, FileFloatingStore.shared.configuration.lastDirectory != directory {

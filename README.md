@@ -1,66 +1,76 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
-  <img src="docs/assets/hero-light.svg" alt="Wumi，原生 macOS 文件管理器" width="100%">
+  <img src="docs/assets/hero-light.svg" alt="Wumi 1.4 · 项目工作区、文件中转站与 Agent 活动" width="100%">
 </picture>
 
 <p align="center">
-  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.3.3/Wumi-1.3.3-arm64.dmg"><strong>下载 Wumi 1.3.3</strong></a> ·
-  <a href="#上手">安装</a> ·
-  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/latest">最新版本</a> ·
-  <a href="https://github.com/kbwumin13-sudo/Wumi/issues">反馈</a>
+  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.4.0/Wumi-1.4.0-arm64.dmg"><strong>下载 Wumi 1.4.0</strong></a>　·　
+  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.4.0/Wumi-1.4.0-demo.mp4">观看 25 秒演示</a>　·　
+  <a href="docs/releases/v1.4.0.md">完整更新</a>　·　
+  <a href="docs/benchmarks/v1.4.0.md">性能实测</a>　·　
+  <a href="README.en.md">English</a>
 </p>
 
-Wumi 是一款用 Swift、AppKit 和 SwiftUI 构建的原生 macOS 文件管理器。在同一个工作区里并排浏览目录、预览文件、用觅迹找回内容，再把准备处理的文件放进中转站。
+Wumi 是一款原生 macOS 文件管理器。假设你在做一本画册，原片、文稿和排版文件分散在几个目录里。把这些目录存成一个项目，下一次打开就可以继续选片、核对文稿，把要发给印厂的文件放进中转站，最后一次拖出。
 
-## 看看新版工作区
+[![Wumi 1.4 动态演示，依次展示项目切换、暂存浮窗、Agent 交付、三维用量图和后台性能](docs/assets/wumi-1.4-motion.gif)](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.4.0/Wumi-1.4.0-demo.mp4)
 
-<p align="center">
-  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.3.0/Wumi-1.3.0-demo.mp4"><img src="docs/assets/wumi-1.3.0-motion.gif" width="900" alt="Wumi 实录，演示标签页、文件预览、浮动文件和觅迹浮窗"></a>
-</p>
+<sub>点击动图下载 1080p 无声演示。界面使用示例文件和模拟用量，末尾展示 1.4 开发期间的分项实测。</sub>
 
-<p align="center"><sub>正式版实录，使用合成文件。<a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.3.0/Wumi-1.3.0-demo.mp4">观看清晰版 MP4</a></sub></p>
+## 从项目开始，到文件交付
 
-标签页、工具栏、路径栏和浮动文件采用统一的外观。展开文件夹、切换检查器和打开预览时，动效会跟随当前操作。支持 Liquid Glass 的 macOS 使用系统玻璃材质，同时尊重系统的减少动态效果与降低透明度设置。
+**把一组目录留在项目栏。** 选择「保存项目」，可以让工作区跟随每次操作自动更新，也可以固定一套常用布局。切换项目会恢复标签、窗格和选区。需要一起打开的文档、应用和网页可以排好顺序，单独重试启动失败的项目。
 
-## 从浏览到找到文件
+**把文件分几次收齐。** 选中文件后点「暂存」，或把文件拖到屏幕顶部。浮窗可以按项目筛选、展开分组、搜索和预览。拖动蓝色把手，带走选中的文件或整批文件。从项目中移除只解除引用，原文件留在原处。
 
-| 操作 | Wumi 提供的入口 |
-| --- | --- |
-| 并排浏览几个目录 | 多标签、多窗格、四种浏览视图，可保存和恢复工作区 |
-| 打开前看一眼 | 检查器、Quick Look 和超级预览，可查看 PDF、图片、视频和文本 |
-| 暂放准备处理的文件 | 从侧栏或菜单栏打开浮动文件，把文件放进中转站，再到目标目录取用 |
-| 批量整理 | 重命名、压缩解压、校验和、PDF 工具、文件夹同步与可撤销的常用文件操作 |
+**在其他应用里用上这些目录。** 在项目栏「目录」中启用 **⇧⌥⌘G**，在打开或保存对话框里呼出当前窗格、项目常用和最近访问的目录。可直接拖入或复制路径。可选的原生直达需要辅助功能权限，默认关闭，保存和覆盖由你确认。
 
-内置 **觅迹 1.4.0** 延续独立版的浮窗设计和三种浏览入口。按 **⌃⌥Space** 打开，按 **⌘1** 浏览应用、**⌘2** 浏览最近文件、**⌘3** 打开剪贴板，**⌘0** 回到全部搜索。文件名、拼音、正文和图片里的文字都可以作为搜索线索。剪贴板记录由用户开启，随应用会话结束而清除。
+<img align="right" src="docs/assets/agent-1.4.png" width="310" alt="示例任务完成后，菜单栏面板列出待验收的春季画册和两端额度">
 
-觅迹使用 Wumi 已有的本地索引。新版加快了普通搜索中 `path:` 路径筛选，升级后可继续使用现有索引。Wumi 的高级布尔搜索可从觅迹浮窗的菜单进入。
+## 在菜单栏看进度
 
-## 上手
+从「工作区」菜单启用 **Agent 活动**，悬停在菜单栏的 W 上，或在 Wumi 内按 **⌥⌘J**。绿珠表示任务在运行，琥珀色表示等你处理，红色表示失败。任务完成时会亮起绿勾，蓝点提醒你还有文件待验收。
 
-[下载 Wumi-1.3.3-arm64.dmg](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.3.3/Wumi-1.3.3-arm64.dmg)，适用于 **macOS 15 或更新版本及 Apple Silicon**。
+- 自动识别 Codex Desktop 和 Antigravity 的本地任务目录。项目路径不唯一时不猜测归属。
+- 会话匹配的交付清单出现后，点文件可预览、定位、送进中转站或验收。状态和验收结果分别记录。
+- 展开今日用量，可旋转、缩放近十周的三维图表。Token、缓存、额度和重置时间分开显示。API 等价估值不代表实际账单。
 
-1. 打开 DMG，将 Wumi 拖到「应用程序」。
-2. 从「应用程序」打开 Wumi。首次若被 Gatekeeper 拦截，可在「系统设置 → 隐私与安全性」里选择「仍要打开」。
-3. 按需要在 Wumi 的「设置 → 隐私与权限」授权受保护目录。
+公开版默认关闭 Agent 活动。启用后会读取本地会话元数据和用量，并使用已有登录查询额度。Gemini CLI、Claude Code 和 DeepSeek Harness 可分别开启。[数据来源、权限与交付清单格式](docs/Wumi-R2.md)
 
-下载包使用 ad-hoc 签名，未经 Apple 公证。校验文件与安装包一并提供。改动和校验命令见 [1.3.3 发布说明](docs/releases/v1.3.3.md)。
+<br clear="right">
 
-<details>
-<summary><strong>构建与开发</strong></summary>
+## 这次还改了哪些后台工作
 
-使用 Swift 6.2+ 和包含对应 macOS SDK 的 Xcode 工具链。
+文件集中写入时，内置觅迹先合并重复的索引路径。普通文件变化不再逐次重新探测挂载根。Wumi 在大目录里先缩小选区匹配范围，调整列宽时不再重排全部文件。日志和交付文件按块读取，内存里只保留这一步需要的内容。
+
+| 同一台 Mac 上的独立任务 | 优化前 | 1.4.0 复测 |
+| --- | ---: | ---: |
+| 合并 9,000 条集中索引变更 | 465.9 ms | **20.0 ms** |
+| 在 5 万项中恢复单项选区 | 263.0 ms | **26.0 ms** |
+| 5 万项按大小排序 | 20.9 ms | **11.8 ms** |
+| 统计约 47 MiB 日志的今日用量 | 127.3 ms | **32.1 ms** |
+| 汇总 60 天、480 份用量日志的内存峰值 | 134.8 MiB | **8.6 MiB** |
+| 校验 64 MiB 交付文件的内存峰值 | 66.0 MiB | **2.3 MiB** |
+
+各行取对应优化前实现和正式版核心代码运行合成数据的中位数。索引合并只计变更队列处理，内存只计独立测量进程。开发后期 5,000 项整窗复测中，总耗时基本持平，CPU 时间增加 2.9%。[查看分轮对照、适用范围和原始样本](docs/benchmarks/v1.4.0.md)
+
+## 日常文件管理
+
+- 按 **⌃⌥Space** 打开内置觅迹。用文件名、拼音、正文或图片中的文字查找，支持 `path:` 和高级布尔条件。升级沿用已有索引。
+- **⌘1 / ⌘2 / ⌘3** 切换应用、最近文件和剪贴板，**⌘0** 回到全部。剪贴板记录由用户开启。
+- 支持多窗格、四种浏览视图、Quick Look、超级预览、批量重命名、压缩解压、校验和、PDF 工具和文件夹同步。
+
+## 安装与构建
+
+适用于 **Apple Silicon，macOS 15 或更新版本**。[下载 DMG](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.4.0/Wumi-1.4.0-arm64.dmg) 后把 Wumi 拖入「应用程序」。公开包使用 ad-hoc 签名，未经 Apple 公证。首次启动和校验步骤见[安装说明](docs/构建与运行.md)。
+
+从源码构建需要 Xcode、Swift 6.2+ 和 `rustc`。读取 DeepSeek 的压缩日志还需要构建机安装 Homebrew zstd。
 
 ```sh
 git clone https://github.com/kbwumin13-sudo/Wumi.git
 cd Wumi
-scripts/build-app.sh
+scripts/build-app.sh release
 open build/Wumi.app
 ```
 
-可通过 [构建与运行](docs/构建与运行.md) 查看签名、本地数据、调试和测试说明。
-
-</details>
-
-## 许可
-
-Wumi 使用 [MIT License](LICENSE)。文件索引和搜索界面复用 [觅迹](https://github.com/kbwumin13-sudo/miji) 的实现，许可与来源见 [第三方许可](THIRD_PARTY_NOTICES.md) 和 [内置觅迹同步记录](Vendor/Miji/UPSTREAM.md)。
+[MIT 许可](LICENSE) · [第三方许可与来源](THIRD_PARTY_NOTICES.md) · [内置觅迹](Vendor/Miji/UPSTREAM.md) · [反馈问题](https://github.com/kbwumin13-sudo/Wumi/issues)

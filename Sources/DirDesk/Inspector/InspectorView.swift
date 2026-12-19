@@ -65,6 +65,7 @@ private struct InspectorContent: View {
     @ObservedObject var pane: PaneRuntime
     let controller: WorkspaceController
     @Environment(\.inspectorStacksLabels) private var stacksLabels
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("dirdesk-inspector-preview-height-v1") private var previewHeight: Double = 324
     @State private var thumbnail: NSImage?
     @State private var folderSize: FolderSizeState?
@@ -76,15 +77,12 @@ private struct InspectorContent: View {
         let revision: Int
     }
 
-    private var subject: FileItem? {
-        let selected = pane.selectedItems
-        return selected.count == 1 ? selected[0] : nil
-    }
-
     var body: some View {
+        let selected = pane.selectedItems
+        let subject = selected.count == 1 ? selected[0] : nil
         VStack(spacing: 0) {
-            if pane.selectedItems.count > 1 {
-                multiple
+            if selected.count > 1 {
+                multiple(selected)
             } else if let item = subject {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -99,6 +97,7 @@ private struct InspectorContent: View {
                                            })
                         // Only folder and archive trees get the handle, as in the original.
                         if isTree(item) { resizeHandle }
+                        FileActivitySection(url:item.url)
                         summary(item)
                         information(item)
                         tags(item)
@@ -121,6 +120,8 @@ private struct InspectorContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.chrome)
+        .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: subject?.id)
+        .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: selected.count > 1)
         .task(id: RepositoryRequest(url: subject?.url, revision: pane.directoryContentRevision)) {
             repositoryPath = nil
             guard let item = subject, item.isBrowsableFolder else { return }
@@ -131,12 +132,12 @@ private struct InspectorContent: View {
         }
     }
 
-    private var multiple: some View {
+    private func multiple(_ selected: [FileItem]) -> some View {
         VStack(spacing: 10) {
             Spacer()
             Image(systemName: "square.stack.3d.up").font(.system(size: 40)).foregroundStyle(.secondary)
-            Text(LF("%lld items selected", Int64(pane.selectedItems.count))).font(.system(size: 13, weight: .medium))
-            let total = pane.selectedItems.compactMap(\.size).reduce(0, +)
+            Text(LF("%lld items selected", Int64(selected.count))).font(.system(size: 13, weight: .medium))
+            let total = selected.reduce(Int64(0)) { $0 + ($1.size ?? 0) }
             if total > 0 {
                 Text(FileSizeFormatter.string(total, unit: AppModel.shared.preferences.fileSizeUnit)).foregroundStyle(.secondary).font(.system(size: 12))
             }
@@ -228,10 +229,10 @@ private struct InspectorContent: View {
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
                 }
                 Button(L("Add Tags…")) { controller.editTags(for: [item]) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12))
+                    .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 10, horizontalPadding: 7, verticalPadding: 2.5, hoverOpacity: 0.08, pressOpacity: 0.14, pressScale: 0.96))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.leading, item.tags.isEmpty ? 6 : 0)
+                    .padding(.leading, item.tags.isEmpty ? 2 : 0)
                     .accessibilityIdentifier("Inspector.Tags.Edit")
             }
         }
@@ -283,9 +284,11 @@ struct InspectorActionLabel: View {
     let symbol: String
     let compact: Bool
     var drawsSurface = true
+    @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let dark = colorScheme == .dark
         HStack(spacing: 6) {
             Image(systemName: symbol).font(.system(size: 11, weight: .medium))
             if !compact {
@@ -297,11 +300,13 @@ struct InspectorActionLabel: View {
         .background {
             if drawsSurface {
                 Capsule()
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.095 : 0.07))
-                    .overlay(Capsule().strokeBorder(Theme.hairline(dark: colorScheme == .dark), lineWidth: 0.5))
+                    .fill(Color.primary.opacity(hovering ? (dark ? 0.15 : 0.115) : (dark ? 0.095 : 0.07)))
+                    .overlay(Capsule().strokeBorder(Theme.hairline(dark: dark), lineWidth: 0.5))
             }
         }
         .contentShape(Capsule())
+        .animation(WumiMotion.micro, value: hovering)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -336,6 +341,8 @@ private struct GitRepositorySection: View {
     @State private var status: GitRepositoryStatus?
     @State private var error: String?
     @State private var loading = false
+    @State private var refreshTick = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Like the original: the branch with a purple branch icon and a refresh button, then one line of colored
     /// counts (staged, unstaged, untracked, conflicts).
@@ -355,10 +362,20 @@ private struct GitRepositorySection: View {
                 if loading {
                     ProgressView().controlSize(.small)
                 } else {
-                    Button { load() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 11)) }
-                        .buttonStyle(.borderless)
-                        .help(L("Local status · submodule contents not scanned"))
-                        .accessibilityLabel(L("Refresh Git Status"))
+                    Button {
+                        refreshTick &+= 1
+                        load()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .medium))
+                            .symbolEffect(.rotate, value: reduceMotion ? 0 : refreshTick)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 11, hoverOpacity: 0.09, pressOpacity: 0.16, pressScale: 0.92))
+                    .foregroundStyle(.secondary)
+                    .help(L("Local status · submodule contents not scanned"))
+                    .accessibilityLabel(L("Refresh Git Status"))
                 }
             }
             if let error {

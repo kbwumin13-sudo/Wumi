@@ -57,6 +57,14 @@ public struct FileChangeEvent: Sendable {
     var isExactFile: Bool {
         flags & UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemIsSymlink) != 0
     }
+    // A regular-file change cannot by itself alter the set of mounted roots.
+    // Symlinks, mount events, recovery flags and untyped events still re-probe.
+    var isOrdinaryFileChange: Bool {
+        let topology = kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount |
+            kFSEventStreamEventFlagItemIsSymlink | kFSEventStreamEventFlagItemIsDir
+        return flags & Self.exactFileFlag != 0 && flags & UInt32(topology) == 0
+            && !requiresFullScan && !mustScanSubDirs && !historyDone
+    }
     static let exactFileFlag = UInt32(kFSEventStreamEventFlagItemIsFile)
     var idsWrapped: Bool { flags & UInt32(kFSEventStreamEventFlagEventIdsWrapped) != 0 }
     /// For diagnostics only.

@@ -13,13 +13,14 @@ struct PaneRowDerivation: Sendable {
     let aliasTitle: String
     let fileTitle: String
     var directorySizes: [String: Int64] = [:]
+    var needsVisibleIDs: Bool = true
 
     struct Output: Sendable {
         var displayItems: [FileItem]
         var children: [String: [FileItem]]
         var groups: [FileGroup]
-        var rows: [PaneRuntime.Row]
-        var visibleIDs: Set<FileIdentity>
+        var rows: PaneRuntime.Rows
+        var visibleIDs: Set<FileIdentity>?
     }
 
     /// Only bounded, in-memory work may run synchronously. Kind resolution and Launch Services stay off-main.
@@ -44,9 +45,14 @@ struct PaneRowDerivation: Sendable {
         }
         func sortedVisible(_ list: [FileItem]) throws -> [FileItem] {
             try Task.checkCancellation()
-            let visible = list.filter {
-                (configuration.showsHiddenFiles || !$0.isHidden)
-                    && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+            let visible: [FileItem]
+            if query.isEmpty && (configuration.showsHiddenFiles || !list.contains(where: { $0.isHidden })) {
+                visible = list
+            } else {
+                visible = list.filter {
+                    (configuration.showsHiddenFiles || !$0.isHidden)
+                        && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+                }
             }
             let measured = directorySizes.isEmpty ? visible : visible.map { item in
                 var value = item
@@ -70,20 +76,34 @@ struct PaneRowDerivation: Sendable {
             groups = FileGrouping.group(top, mode: configuration.groupingMode,
                                         pinnedPaths: options.pinnedPaths, locale: locale, kind: kind,
                                         application: { item in
-                guard !Task.isCancelled, let app = NSWorkspace.shared.urlForApplication(toOpen: item.url) else { return nil }
-                if let cached = applicationNames[app] { return cached }
-                let name = FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
-                applicationNames[app] = name
-                return name
+                // Launch Services returns autoreleased objects for each URL.
+                // Bound them to one lookup even when the folder has per-file overrides.
+                autoreleasepool {
+                    guard !Task.isCancelled, let app = NSWorkspace.shared.urlForApplication(toOpen: item.url) else { return nil }
+                    if let cached = applicationNames[app] { return cached }
+                    let name = FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
+                    applicationNames[app] = name
+                    return name
+                }
             })
         }
         try Task.checkCancellation()
+        var visibleIDs = needsVisibleIDs ? Set<FileIdentity>(minimumCapacity: top.count) : nil
+        if configuration.groupingMode == .none && sortedChildren.isEmpty {
+            if needsVisibleIDs {
+                for (index, item) in top.enumerated() {
+                    if index % 256 == 0 { try Task.checkCancellation() }
+                    visibleIDs?.insert(item.id)
+                }
+            }
+            return Output(displayItems: top, children: [:], groups: [], rows: .flat(top), visibleIDs: visibleIDs)
+        }
         var rows: [PaneRuntime.Row] = []
-        var visibleIDs = Set<FileIdentity>()
+        rows.reserveCapacity(top.count + groups.count)
         func appendTree(_ item: FileItem, depth: Int) throws {
             if rows.count % 256 == 0 { try Task.checkCancellation() }
             rows.append(.item(item, depth: depth))
-            visibleIDs.insert(item.id)
+            visibleIDs?.insert(item.id)
             if item.isBrowsableFolder, expandedPaths.contains(item.url.path), let kids = sortedChildren[item.url.path] {
                 for child in kids { try appendTree(child, depth: depth + 1) }
             }
@@ -96,6 +116,6 @@ struct PaneRowDerivation: Sendable {
                 for item in group.items { try appendTree(item, depth: 0) }
             }
         }
-        return Output(displayItems: top, children: sortedChildren, groups: groups, rows: rows, visibleIDs: visibleIDs)
+        return Output(displayItems: top, children: sortedChildren, groups: groups, rows: .outline(rows), visibleIDs: visibleIDs)
     }
 }

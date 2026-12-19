@@ -192,6 +192,7 @@ final class LightningSearchService: ObservableObject {
         host = nil; engine = nil
     }
     private func launch(updateRoots: Bool = false) {
+        guard !ProjectTrial.enabled else { return }
         catalogRefresh?.cancel(); catalogRefresh = nil; pendingContentChange = false
         isStarted = true; indexFlag.set()
         let cancel = LightningFlag(); indexFlag = cancel

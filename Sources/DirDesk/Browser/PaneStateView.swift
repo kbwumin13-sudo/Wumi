@@ -9,6 +9,7 @@ struct PaneStateView: View {
     @ObservedObject var pane: PaneRuntime
     @ObservedObject private var volumes = VolumeMonitor.shared
     let controller: WorkspaceController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -85,12 +86,30 @@ struct PaneStateView: View {
             case .failed(let message):
                 ContentUnavailableView {
                     Label(message, systemImage: "exclamationmark.triangle")
+                } description: {
+                    if let path=pane.currentDirectory?.path { Text(path).lineLimit(2).truncationMode(.middle).textSelection(.enabled) }
                 } actions: {
+                    if let previous=pane.currentDirectory {
+                        Button("重新定位目录…") {
+                            let picker=NSOpenPanel()
+                            picker.canChooseDirectories=true
+                            picker.canChooseFiles=false
+                            picker.message="选择新位置，原路径保留在后退历史中"
+                            if picker.runModal() == .OK,let replacement=picker.url {
+                                controller.activate(pane:pane)
+                                pane.open(replacement)
+                                if let id=controller.model.activeTab.namedWorkspaceID {
+                                    ProjectLibrary.shared.replace(.folder(previous),with:.folder(replacement),in:id)
+                                }
+                            }
+                        }
+                    }
                     Button(L("Retry")) { pane.reload() }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: state)
         // The volume came back: show its contents again.
         .onChange(of: volumes.volumes) { _, mounted in
             if case .deviceDisconnected(let name) = state, mounted.contains(where: { $0.url.lastPathComponent == name }) { pane.reload() }

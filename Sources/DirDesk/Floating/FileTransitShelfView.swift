@@ -31,9 +31,18 @@ private enum TransitShelfRow: Identifiable {
     }
 }
 
-/// Shelf layout after the original (reference 11-中转舱与浮窗/staging-with-2-files): one rounded card per record or
-/// stack with its icon, name, "kind · size · added" and six buttons; an action row (Copy All, Export & Clear, Clear
-/// Unlocked Items) above the status row (count, list icon size, Add files or folders).
+private struct BatchDrag: NSViewRepresentable {
+    let ids:[UUID]
+    func makeNSView(context:Context)->TransitTileView {
+        let host=TransitTileView(frame:.zero)
+        host.store = .shared
+        host.batchIDs=ids
+        host.toolTip="拖到目标窗口，松开前按 Esc 可取消"
+        return host
+    }
+    func updateNSView(_ host:TransitTileView,context:Context) { host.batchIDs=ids }
+}
+
 struct TransitShelfContent: View {
     @ObservedObject var store = FileTransitStore.shared
     @AppStorage("dirdesk-file-transit-thumbnail-scale-v1") private var scale = 0.67
@@ -46,7 +55,7 @@ struct TransitShelfContent: View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 Group {
-                    if store.items.isEmpty { emptyState } else { list }
+                    if store.visibleItems.isEmpty { emptyState } else { list }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if store.isDropTargeted {
@@ -69,7 +78,7 @@ struct TransitShelfContent: View {
                 .animation(WumiMotion.resolve(WumiMotion.snappy, reduceMotion: reduceMotion), value: store.exportProgress != nil)
             }
             .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: store.isDropTargeted)
-            if !store.items.isEmpty { actionRow }
+            if !store.visibleItems.isEmpty { actionRow }
             statusRow
         }
         .onAppear { store.shelfDidAppear() }
@@ -94,8 +103,7 @@ struct TransitShelfContent: View {
             Text(L("Originals are not moved.")).font(.system(size: 11)).foregroundStyle(.tertiary)
                 .padding(.top, 12.5)
         }
-        // The original sits the group a little below the middle of the shelf.
-        .padding(.top, 40)
+        .padding(.top, 8)
         .multilineTextAlignment(.center)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -121,7 +129,7 @@ struct TransitShelfContent: View {
     // MARK: List
 
     private var rows: [TransitShelfRow] {
-        store.stacks.flatMap { stack -> [TransitShelfRow] in
+        store.visibleStacks.flatMap { stack -> [TransitShelfRow] in
             guard stack.isGroup else { return stack.items.map { .item($0, nested: false) } }
             let expanded = store.expandedStacks.contains(stack.id)
             return [.stack(stack, expanded: expanded)] + (expanded ? stack.items.map { .item($0, nested: true) } : [])
@@ -147,8 +155,8 @@ struct TransitShelfContent: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 20)
-            .padding(.bottom, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
             .animation(WumiMotion.resolve(WumiMotion.snappy, reduceMotion: reduceMotion), value: rows.map(\.id))
         }
         .accessibilityIdentifier("FileTransit.Content")
@@ -156,22 +164,80 @@ struct TransitShelfContent: View {
 
     // MARK: Bottom rows
 
+    @ObservedObject private var projects = ProjectLibrary.shared
+    @ObservedObject private var workspaces = NamedWorkspaceLibrary.shared
+    @State private var hoveringBatch = false
+    @State private var hoveringFilter = false
+    @Environment(\.colorScheme) private var colorScheme
+
     private var actionRow: some View {
-        HStack(spacing: 8) {
-            Button { store.copyAll() } label: {
+        let ids = store.selectedRecordIDs
+        let targets=ids.isEmpty ? store.visibleItems.map(\.id):ids
+        return HStack(spacing: 6) {
+            Button { if ids.isEmpty { store.copyAll() } else { store.copyToClipboard(ids) } } label: {
                 Image(systemName: "doc.on.doc").font(.system(size: 14)).frame(width: 30, height: 22)
             }
             .buttonStyle(TransitBarButtonStyle())
-            .help(L("Copy All"))
-            .accessibilityLabel(L("Copy All"))
+            .help(ids.isEmpty ? L("Copy All") : "复制所选")
+            .accessibilityLabel(ids.isEmpty ? L("Copy All") : "复制所选")
             .accessibilityIdentifier("FileTransit.CopyAll")
-            Button { store.chooseDestinationAndExport(store.items.map(\.id), clearAfterwards: true) } label: {
-                Label(L("Export & Clear"), systemImage: "square.and.arrow.up").font(.system(size: 13)).padding(.horizontal, 6).frame(height: 22)
+            Button {store.chooseDestinationAndExport(targets,clearAfterwards:ids.isEmpty)} label:{
+                Label(ids.isEmpty ? L("Export & Clear") : "导出所选…",systemImage:"square.and.arrow.up")
+                    .font(.system(size:13)).padding(.horizontal,6).frame(height:22).fixedSize()
             }
             .buttonStyle(TransitBarButtonStyle())
             .disabled(store.isReadOnly)
-            .help(L("Exports every item, then removes the exported items that are not locked."))
+            .help(ids.isEmpty ? "只清理成功且未锁定的记录，保留其他项目引用" : "仅导出所选，不清理")
             .accessibilityIdentifier("FileTransit.ExportAll")
+            HStack(spacing: 5) {
+                Image(systemName: "hand.draw")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text((ids.isEmpty ? "拖出全部 " : "拖出所选 ") + String(targets.count) + " 项")
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+            }
+            .foregroundStyle(.white)
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.accentColor.opacity(hoveringBatch ? 1.0 : 0.92),
+                                Color.accentColor
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.white.opacity(hoveringBatch ? 0.32 : 0.20), lineWidth: 0.6)
+            )
+            .shadow(color: Color.accentColor.opacity(hoveringBatch ? 0.34 : 0.18), radius: hoveringBatch ? 6 : 3, y: 1.5)
+            .overlay(BatchDrag(ids: targets))
+            .animation(WumiMotion.micro, value: hoveringBatch)
+            .onHover { hoveringBatch = $0 }
+            .accessibilityIdentifier("FileTransit.DragBatch")
+            if !ids.isEmpty {
+                Button {
+                    WumiMotion.withPreferredAnimation(WumiMotion.quick, reduceMotion: reduceMotion) {
+                        store.selection = []
+                    }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 12, hoverOpacity: 0.09, pressOpacity: 0.16, pressScale: 0.93))
+                .help("取消选择")
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
             Spacer(minLength: 8)
             if store.canRestore && !store.isReadOnly {
                 Button { store.restoreRecentlyRemoved() } label: {
@@ -189,13 +255,15 @@ struct TransitShelfContent: View {
             .help(L("More Actions"))
             .accessibilityLabel(L("More Actions"))
             .accessibilityIdentifier("FileTransit.More")
-            Button { store.clearUnlocked() } label: {
+            Button {
+                if ids.isEmpty { store.clearUnlocked() } else { store.remove(Set(store.visibleItems.filter { ids.contains($0.id) && !$0.isLocked }.map(\.id))) }
+            } label: {
                 Image(systemName: "trash").font(.system(size: 14)).frame(width: 30, height: 22)
             }
             .buttonStyle(TransitBarButtonStyle())
             .disabled(store.isReadOnly)
-            .help(L("Clear Unlocked Items"))
-            .accessibilityLabel(L("Clear Unlocked Items"))
+            .help(ids.isEmpty ? L("Clear Unlocked Items") : "移除所选未锁定项")
+            .accessibilityLabel(ids.isEmpty ? L("Clear Unlocked Items") : "移除所选未锁定项")
             .accessibilityIdentifier("FileTransit.Clear")
         }
         .padding(.horizontal, 18)
@@ -207,9 +275,9 @@ struct TransitShelfContent: View {
     /// button (always there, dimmed when there is nothing to restore) and "Add files or folders".
     private var statusRow: some View {
         HStack(spacing: 0) {
-            Text(LF("%@ items", store.items.count.formatted())).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(LF("%@ items", store.visibleItems.count.formatted())).font(.system(size: 10)).foregroundStyle(.secondary)
                 .contentTransition(.numericText())
-                .animation(WumiMotion.quick, value: store.items.count)
+                .animation(WumiMotion.quick, value: store.visibleItems.count)
                 .accessibilityIdentifier("FileTransit.Count")
             Image(systemName: "photo.on.rectangle").font(.system(size: 12)).foregroundStyle(.secondary)
                 .padding(.leading, 14)
@@ -218,7 +286,68 @@ struct TransitShelfContent: View {
                 .accessibilityLabel(L("List Thumbnail Size"))
                 .accessibilityIdentifier("FileFloating.ThumbnailSize")
             Spacer()
-            if store.items.isEmpty {
+            if !workspaces.workspaces.isEmpty {
+                let ids=store.selectedRecordIDs
+            Menu {
+                Button("显示全部") { store.collection=nil;store.selection = [] }
+                ForEach(workspaces.workspaces) { workspace in
+                    let members = projects.storage.projects[workspace.id]?.transit ?? []
+                    let live = members.intersection(store.items.map(\.id))
+                    Menu(workspace.name + " · " + String(live.count)) {
+                        Button("打开项目托盘") { store.collection=workspace.id;store.selection=[] }
+                        Button("将所选加入项目") {
+                            projects.change(workspace.id) { $0.transit = members.union(ids) }
+                        }.disabled(ids.isEmpty)
+                        Button("从项目移出所选，保留原件") {
+                            projects.change(workspace.id) { $0.transit = members.subtracting(ids) }; store.selection=[]
+                        }.disabled(live.isDisjoint(with:ids))
+                    }
+                }
+            } label: {
+                let dark = colorScheme == .dark
+                let active = store.collection != nil
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(active ? Color.accentColor : .secondary)
+                    Text(workspaces.workspaces.first(where: { $0.id == store.collection })?.name ?? "全部")
+                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Color.accentColor : .primary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(
+                    Capsule()
+                        .fill(
+                            active
+                                ? Color.accentColor.opacity(hoveringFilter ? (dark ? 0.24 : 0.17) : (dark ? 0.16 : 0.11))
+                                : Color.primary.opacity(hoveringFilter ? (dark ? 0.13 : 0.095) : (dark ? 0.08 : 0.055))
+                        )
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            active ? Color.accentColor.opacity(hoveringFilter ? 0.36 : 0.22) : Color.primary.opacity(hoveringFilter ? 0.10 : 0),
+                            lineWidth: 0.5
+                        )
+                )
+                .animation(WumiMotion.micro, value: hoveringFilter)
+                .onHover { hoveringFilter = $0 }
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .frame(maxWidth: 124)
+            .help("管理项目托盘")
+            .accessibilityLabel("项目")
+                Spacer(minLength:4)
+            }
+            if store.visibleItems.isEmpty {
                 Button { store.restoreRecentlyRemoved() } label: {
                     Image(systemName: "arrow.uturn.backward").font(.system(size: 12))
                 }
@@ -325,6 +454,7 @@ private struct TransitItemCard: View {
 
     var body: some View {
         let selected = store.selection.contains(item.id)
+        let targets = selected ? store.selectedRecordIDs : [item.id]
         HStack(spacing: 10) {
             HStack(spacing: 10) {
                 TransitIcon(item: item, url: store.fileURL(item), size: iconSize, dimmed: missing)
@@ -360,9 +490,9 @@ private struct TransitItemCard: View {
             .overlay(TransitTileHost(store: store, role: .item, targetID: item.id,
                                      toolTip: place + "\n" + L("Dragging out never moves the originals. A move drop takes unlocked items off the shelf; a copy drop keeps them.")))
             HStack(spacing: 2) {
-                cardButton("doc.on.doc", L("Copy item to Clipboard"), id: "CopyItem") { store.copyToClipboard([item.id]) }
-                cardButton("square.and.arrow.up", L("Share…"), id: "ShareItem") { store.share([item.id]) }
-                cardButton("arrow.up.doc", L("Export this item…"), id: "ExportItem") { store.chooseDestinationAndExport([item.id], clearAfterwards: false) }
+                cardButton("doc.on.doc", "复制", id: "CopyItem") { store.copyToClipboard(targets) }
+                cardButton("square.and.arrow.up", "分享…", id: "ShareItem") { store.share(targets) }
+                cardButton("arrow.up.doc", "导出…", id: "ExportItem") { store.chooseDestinationAndExport(targets, clearAfterwards:false) }
                 cardButton("eye", L("Quick Look"), id: "PreviewItem") { store.toggleQuickLook([item.id]) }
                 cardButton(item.isLocked ? "pin.fill" : "pin", item.isLocked ? L("Unlock item") : L("Lock item"), id: "LockItem",
                            tint: item.isLocked ? .orange : nil) { store.toggleLock(item.id) }
@@ -454,9 +584,9 @@ private struct TransitStackCard: View {
             .overlay(TransitTileHost(store: store, role: .stack, targetID: stack.id,
                                      toolTip: L("Drag this stack out") + "\n" + stack.items.map(shownName).joined(separator: "\n")))
             HStack(spacing: 2) {
-                cardButton("doc.on.doc", L("Copy to Clipboard"), id: "CopyStack") { store.copyToClipboard(ids) }
-                cardButton("square.and.arrow.up", L("Share…"), id: "ShareStack") { store.share(ids) }
-                cardButton("arrow.up.doc", L("Export…"), id: "ExportStack") { store.chooseDestinationAndExport(ids, clearAfterwards: false) }
+                cardButton("doc.on.doc", "复制", id: "CopyStack") { store.copyToClipboard((selected ? store.selectedRecordIDs : ids)) }
+                cardButton("square.and.arrow.up", "分享…", id: "ShareStack") { store.share((selected ? store.selectedRecordIDs : ids)) }
+                cardButton("arrow.up.doc", "导出…", id: "ExportStack") { store.chooseDestinationAndExport((selected ? store.selectedRecordIDs : ids), clearAfterwards:false) }
                 cardButton("eye", L("Quick Look"), id: "PreviewStack") { store.toggleQuickLook(ids) }
                 cardButton("square.split.1x2", L("Separate items"), id: "FlattenStack") { store.separate(stack.id) }
                     .disabled(store.isReadOnly)

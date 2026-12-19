@@ -9,7 +9,7 @@ final class TabRuntime: ObservableObject, Identifiable {
     @Published var customTitle: String?
     @Published var layout: PaneLayout
     @Published private(set) var panes: [PaneRuntime]
-    @Published var activePaneID: UUID
+    @Published var activePaneID: UUID {didSet { if oldValue != activePaneID {onStateChange?()} }}
     @Published var splitRatios: [Double]
     @Published var isPinned: Bool
     @Published var namedWorkspaceID: UUID?
@@ -115,9 +115,22 @@ final class TabRuntime: ObservableObject, Identifiable {
 final class WorkspaceModel: ObservableObject {
     let windowID: UUID
     @Published private(set) var tabs: [TabRuntime] = []
+    private var tabObservers:[UUID:AnyCancellable]=[:]
     @Published var activeTabID: UUID {
+        willSet {
+            if newValue != activeTabID {tabs.first(where:{$0.id==activeTabID})?.panes.forEach{$0.captureScrollAnchor?()}}
+            if newValue != activeTabID, tabs.first(where: { $0.id == newValue })?.namedWorkspaceID != tabs.first(where: { $0.id == activeTabID })?.namedWorkspaceID {
+                ProjectLibrary.shared.save(self)
+            }
+        }
         didSet {
             guard activeTabID != oldValue else { return }
+            if let tab=tabs.first(where:{$0.id==activeTabID}) {
+                if let id=tab.namedWorkspaceID {ProjectLibrary.shared.claim(id,window:windowID)}
+                for pane in tab.panes where pane.pendingScrollAnchor == nil && pane.viewConfiguration.mode == .list {
+                    pane.pendingScrollAnchor=pane.scrollAnchorPath
+                }
+            }
             loadActiveTabIfNeeded()
             watcherChanged?()
         }
@@ -149,7 +162,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func attach(_ tab: TabRuntime) {
-        tab.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        tabObservers[tab.id]=tab.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         tab.onStateChange = { [weak self] in
             self?.scheduleSave()
             self?.watcherChanged?()
@@ -164,6 +177,28 @@ final class WorkspaceModel: ObservableObject {
 
     var activeTab: TabRuntime { tabs.first { $0.id == activeTabID } ?? tabs[0] }
     var activePane: PaneRuntime { activeTab.activePane }
+
+    func closeProject(_ id: UUID) -> Bool {
+        let closing=tabs.filter{$0.namedWorkspaceID == id}
+        guard !closing.isEmpty, !closing.contains(where:{$0.panes.contains(where:{$0.renamingID != nil})}) else {return false}
+        // Persist the whole scene before removing any tab. Closing them one at
+        // a time would replace the saved scene with its last surviving tab.
+        guard ProjectLibrary.shared.save(self,project:id) else {return false}
+        let others=tabs.filter{$0.namedWorkspaceID != id}
+        if others.isEmpty {
+            let replacement=TabRuntime(directory:AppModel.shared.startupDirectory(),configuration:AppModel.shared.defaultViewConfiguration)
+            attach(replacement)
+            tabs.append(replacement)
+        }
+        if activeTab.namedWorkspaceID == id, let next=tabs.first(where:{$0.namedWorkspaceID != id}) {
+            activeTabID=next.id
+        }
+        for tab in closing {tabObservers[tab.id]=nil}
+        tabs.removeAll{$0.namedWorkspaceID == id}
+        scheduleSave()
+        watcherChanged?()
+        return true
+    }
 
     var allPanes: [PaneRuntime] { tabs.flatMap(\.panes) }
 
@@ -213,6 +248,8 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func closeTab(_ id: UUID) -> Bool {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        ProjectLibrary.shared.save(self)
+        tabObservers[id]=nil
         let closing = tabs.remove(at: index)
         closedTabs.append(closing.state)
         if closedTabs.count > WindowSession.maximumClosedTabs { closedTabs.removeFirst() }
@@ -287,6 +324,7 @@ final class WorkspaceModel: ObservableObject {
 
     func detachTab(_ id: UUID) -> WorkspaceTab? {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
+        tabObservers[id]=nil
         let tab = tabs.remove(at: index)
         if activeTabID == id { activeTabID = tabs[min(index, tabs.count - 1)].id }
         scheduleSave()
@@ -311,6 +349,7 @@ final class WorkspaceModel: ObservableObject {
 
     func saveNow() {
         saveWorkItem?.cancel()
+        ProjectLibrary.shared.save(self)
         sessionStore.save(session)
         if let path = activePane.currentDirectory?.path { AppModel.shared.lastLocationPath = path }
     }

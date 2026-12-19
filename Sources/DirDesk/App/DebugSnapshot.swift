@@ -16,6 +16,12 @@ enum DebugSnapshot {
                 appDelegate.activeController?.activePane.open(URL(fileURLWithPath: folder))
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                #if DEBUG || WUMI_ACCEPTANCE
+                if defaults.string(forKey: "DirDeskSnapshotAction") == "projectAcceptance" {
+                    Task { await DebugProjectChecks.run(URL(fileURLWithPath: directory)) }
+                    return
+                }
+                #endif
                 if defaults.string(forKey: "DirDeskSnapshotAction") == "windowLifetime" {
                     DebugWindowLifetimeChecks.run(output: URL(fileURLWithPath: directory))
                     return

@@ -57,7 +57,10 @@ public enum FastDirectoryReader {
             }
             if count == 0 { break }
             var entry = UnsafeRawPointer(buffer)
-            for _ in 0..<Int(count) {
+            // Stop superseded navigations before converting a whole batch
+            // to URLs and resource identifiers. A batch can exceed 1,000 items.
+            for index in 0..<Int(count) {
+                if index % 64 == 0 && isCancelled() { return (items, total) }
                 let length = Int(entry.loadUnaligned(as: UInt32.self))
                 guard length > 0 else { return nil }
                 total += 1

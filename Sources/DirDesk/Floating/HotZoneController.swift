@@ -28,8 +28,8 @@ final class HotZoneController {
         windows.forEach { $0.orderOut(nil) }
         windows = []
         let preferences = AppModel.shared.preferences
-        guard preferences.enablesFileTransitIsland else { return }
-        let edge = preferences.fileTransitDockEdge
+        guard preferences.enablesFileTransitIsland, !ProjectTrial.enabled || UserDefaults.standard.bool(forKey:"WumiTrialHotZone") else { return }
+        let edge = FileTransitDockEdge.top
         let floating = FileFloatingStore.shared.configuration
         for screen in NSScreen.screens {
             let zone = floating.hotZone(for: screen, edge: edge)
@@ -65,7 +65,7 @@ final class HotZoneController {
                 WumiMotion.runAppKit(duration: 0.28, timingFunction: WumiMotion.easeOutCurve) {
                     marker.animator().alphaValue = 0
                 } completion: {
-                    marker.orderOut(nil)
+                    Task { @MainActor in marker.orderOut(nil) }
                 }
             }
         }
@@ -122,7 +122,7 @@ final class HotZoneView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map(NSPasteboard.PasteboardType.init(rawValue:)))
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -134,10 +134,10 @@ final class HotZoneView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard hoverEnabled else { return }
+        guard hoverEnabled,NSEvent.pressedMouseButtons==0 else { return }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: hoverDelay, repeats: false) { _ in
-            MainActor.assumeIsolated { FloatingFilesController.shared.show() }
+            MainActor.assumeIsolated { if NSEvent.pressedMouseButtons==0 { FloatingFilesController.shared.show() } }
         }
     }
 
@@ -145,8 +145,19 @@ final class HotZoneView: NSView {
         timer?.invalidate()
     }
 
+    override func performDragOperation(_ sender:NSDraggingInfo)->Bool {
+        guard !TransitPasteboard.dropOperation(for:sender).isEmpty else {return false}
+        let accepted=FileTransitStore.shared.importPasteboard(sender.draggingPasteboard)
+        if accepted {FloatingFilesController.shared.dropAccepted()}
+        return accepted
+    }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        MainActor.assumeIsolated { FloatingFilesController.shared.show() }
-        return .copy
+        timer?.invalidate()
+        let operation = TransitPasteboard.dropOperation(for:sender)
+        if !operation.isEmpty {
+            let point=window?.convertPoint(toScreen:sender.draggingLocation)
+            MainActor.assumeIsolated { FloatingFilesController.shared.receiveDrag(at:point) }
+        }
+        return operation
     }
 }

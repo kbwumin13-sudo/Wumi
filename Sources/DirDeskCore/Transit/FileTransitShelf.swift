@@ -70,7 +70,8 @@ public struct FileTransitShelf: Codable, Equatable, Sendable {
 
     /// Inserts records at `index` (clamped) or at the end. Limits are checked by the caller.
     public mutating func insert(_ newItems: [FileTransitItem], at index: Int? = nil) {
-        let fresh = newItems.filter { candidate in !items.contains { $0.id == candidate.id } }
+        var seen = Set(items.map(\.id))
+        let fresh = newItems.filter { seen.insert($0.id).inserted }
         let position = min(max(index ?? items.count, 0), items.count)
         items.insert(contentsOf: fresh, at: position)
     }
@@ -92,7 +93,8 @@ public struct FileTransitShelf: Codable, Equatable, Sendable {
     /// Puts back the newest removal at the positions its records had.
     public mutating func restoreLatest(limits: FileTransitLimits) throws -> [FileTransitItem] {
         guard let batch = removedBatches.last else { throw FileTransitError.nothingToRestore }
-        let entries = batch.entries.filter { entry in !items.contains { $0.id == entry.item.id } }
+        let live = Set(items.map(\.id))
+        let entries = batch.entries.filter { !live.contains($0.item.id) }
         guard items.count + entries.count <= limits.maximumItemCount else { throw FileTransitError.shelfFull }
         removedBatches.removeLast()
         for entry in entries.sorted(by: { $0.index < $1.index }) {
@@ -142,5 +144,24 @@ public struct FileTransitShelf: Codable, Equatable, Sendable {
             purged += removedBatches.removeFirst().entries.map(\.item)
         }
         return purged
+    }
+}
+
+/// A project references records in the shared shelf. Changing a collection
+/// never directly frees managed data; only unreferenced records may be evicted.
+public enum TransitMembership {
+    public static func eligible(_ requested:Set<UUID>, protectedBy groups:[Set<UUID>], readOnly:Bool) -> Set<UUID> {
+        guard !readOnly else {return []}
+        return groups.reduce(requested) { ids,group in ids.subtracting(group) }
+    }
+}
+
+
+/// AppKit coordinates have their origin at the lower left of each display.
+public enum TransitPlacement {
+    public static let standard=CGSize(width:580,height:320)
+    public static let large=CGSize(width:760,height:400)
+    public static func top(in frame:CGRect,size:CGSize)->CGPoint {
+        CGPoint(x:frame.midX-size.width/2,y:frame.maxY-size.height)
     }
 }

@@ -83,7 +83,7 @@ private struct StatusBarContent: View {
 
     /// "5,000 个项目": counts use grouping separators like the original.
     private var itemCountText: String {
-        let count = pane.rows.filter { $0.item != nil }.count
+        let count = pane.visibleItemCount
         let number = count.formatted(.number.locale(Localizer.shared.locale))
         return count == 1 ? LF("%@ item", number) : LF("%@ items", number)
     }
@@ -124,17 +124,21 @@ private struct OperationResultChip: View {
     let result: PaneRuntime.OperationResult
     let dismiss: () -> Void
     @State private var showingDetails = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 6) {
-            Divider().frame(height: 12)
+        let dark = colorScheme == .dark
+        HStack(spacing: 5) {
             Button { showingDetails = true } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "info.circle").foregroundStyle(Color.accentColor)
-                    Text(result.showsEllipsis ? result.summary + "…" : result.summary).lineLimit(1)
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color.accentColor)
+                    Text(result.showsEllipsis ? result.summary + "…" : result.summary)
+                        .lineLimit(1)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 8, horizontalPadding: 5, verticalPadding: 1.5, hoverOpacity: 0.08, pressOpacity: 0.14, pressScale: 0.97))
             .accessibilityIdentifier("Status.OperationResult")
             .popover(isPresented: $showingDetails, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -147,11 +151,21 @@ private struct OperationResultChip: View {
                 .frame(maxWidth: 360, alignment: .leading)
             }
             Button(action: dismiss) {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 8, hoverOpacity: 0.10, pressOpacity: 0.18, pressScale: 0.90))
             .foregroundStyle(.secondary)
             .help(L("Close"))
         }
+        .padding(.leading, 3)
+        .padding(.trailing, 4)
+        .padding(.vertical, 1)
+        .background(
+            Capsule()
+                .fill(Color.primary.opacity(dark ? 0.075 : 0.055))
+        )
     }
 }

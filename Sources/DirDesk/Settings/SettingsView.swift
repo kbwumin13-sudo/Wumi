@@ -181,6 +181,7 @@ struct SettingsView: View {
     @State private var noticeID = 0
     /// Bumped after a restore so panes that copy settings into local state (editors, path lists) reload them.
     @State private var paneGeneration = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -204,6 +205,8 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .id(navigation.selection)
+            .transition(.opacity)
+            .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: navigation.selection)
             .overlay(alignment: .top) { titlebarFade }
         }
         // The original's settings window uses the darker control background (#1E1E1E in Dark Mode) for both columns.
@@ -256,11 +259,12 @@ struct SettingsView: View {
             .padding(.top, 48)
             sectionList
             Button(L("Restore All Settings…")) { restoreAll() }
-                .buttonStyle(.plain)
-                .font(.system(size: 13))
+                .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 8, horizontalPadding: 10, verticalPadding: 6, hoverOpacity: 0.07, pressOpacity: 0.13, pressScale: 0.98))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
-                .frame(height: 40)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
                 .accessibilityIdentifier("Settings.RestoreAll")
         }
     }

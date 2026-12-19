@@ -225,21 +225,23 @@ final class NamedWorkspaceLibrary: ObservableObject {
     }
 
     @Published private(set) var workspaces: [Workspace] = []
+    private(set) var unreadable=false
     private let url: URL
 
     private init() {
         let base = ApplicationSupport.directory.appendingPathComponent("DirDesk", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         url = base.appendingPathComponent("NamedWorkspaces.json")
-        if let data = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode([Workspace].self, from: data) {
-            workspaces = decoded
+        if FileManager.default.fileExists(atPath:url.path) {
+            do { workspaces=try JSONDecoder().decode([Workspace].self,from:Data(contentsOf:url)) }
+            catch {unreadable=true;ProjectLibrary.shared.warning="工作区数据不可读，已暂停保存"}
         }
     }
 
     private func persist() {
-        if let data = try? PersistenceStore<[Workspace]>.encoder.encode(workspaces) {
-            try? data.write(to: url, options: .atomic)
-        }
+        guard !unreadable else {return}
+        do {try PersistenceStore<[Workspace]>.encoder.encode(workspaces).write(to:url,options:.atomic)}
+        catch {ProjectLibrary.shared.warning="工作区保存失败，请检查磁盘空间"}
     }
 
     static func validate(_ name: String) -> String? {
@@ -287,12 +289,15 @@ final class NamedWorkspaceLibrary: ObservableObject {
             n += 1
             name = original.name + " \(n)"
         }
-        workspaces.append(Workspace(id: UUID(), name: name, saveMode: original.saveMode, tab: original.tab, updatedAt: Date()))
+        let newID=UUID()
+        workspaces.append(Workspace(id:newID,name:name,saveMode:original.saveMode,tab:original.tab.reopened(in:newID),updatedAt:Date()))
+        ProjectLibrary.shared.duplicate(id,to:newID)
         persist()
     }
 
     func delete(_ id: UUID) {
         workspaces.removeAll { $0.id == id }
+        if FileTransitStore.shared.collection==id {FileTransitStore.shared.collection=nil}
         persist()
     }
 }

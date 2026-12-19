@@ -29,8 +29,10 @@ final class WorkspaceWindow: NSWindow {
     }
 
     override func layoutIfNeeded() {
-        super.layoutIfNeeded()
-        layoutTrafficLights()
+        autoreleasepool {
+            super.layoutIfNeeded()
+            layoutTrafficLights()
+        }
     }
 }
 
@@ -183,6 +185,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, BrowserAc
         updateTabStripLeadingInset()
     }
     func windowDidBecomeKey(_ notification: Notification) {
+        if let id=model.activeTab.namedWorkspaceID {ProjectLibrary.shared.claim(id,window:model.windowID)}
         (window as? WorkspaceWindow)?.layoutTrafficLights()
         appDelegate?.rebuildMainMenuIfNeeded()
     }
@@ -236,7 +239,15 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, BrowserAc
     }
 
     func register(list: FileListController, for pane: PaneRuntime) {
+        lists=lists.filter{$0.value.value != nil}
         lists[pane.id] = WeakBox(list)
+        // A previous list may have completed the tab restore before SwiftUI
+        // replaced it. The replacement has a fresh clip view at the origin.
+        if pane.pendingScrollAnchor == nil { pane.pendingScrollAnchor = pane.scrollAnchorPath }
+        pane.captureScrollAnchor = { [weak self,weak pane,weak list] in
+            guard let self,let pane,let list,self.model.activeTab.panes.contains(where:{$0 === pane}),list.isViewLoaded else {return}
+            list.recordScrollAnchor()
+        }
     }
 
     func register(grid: FileGridController, for pane: PaneRuntime) {

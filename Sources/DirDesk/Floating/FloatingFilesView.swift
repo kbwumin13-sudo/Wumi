@@ -41,7 +41,7 @@ struct FloatingFilesView: View {
         }
     }
 
-    var body: some View {
+    var body:some View {
         VStack(spacing: 0) {
             header
             Group {
@@ -51,20 +51,29 @@ struct FloatingFilesView: View {
                         tab = tabBeforeSearch
                         FileOpenRouter.reveal(url)
                     }, onDismiss: { tab = tabBeforeSearch })
-                case .staging: FloatingStagingView(controller: controller)
-                case .folder(let root): FloatingFolderView(pane: pane, root: root, controller: controller)
+                        .transition(.opacity)
+                case .staging:
+                    FloatingStagingView(controller: controller)
+                        .transition(.opacity)
+                case .folder(let root):
+                    FloatingFolderView(pane: pane, root: root, controller: controller)
+                        .transition(.opacity)
                 case .bookmarks:
                     if let browsingBookmark {
                         FloatingFolderView(pane: pane, root: browsingBookmark, controller: controller) { self.browsingBookmark = nil }
+                            .transition(.opacity)
                     } else {
                         FloatingBookmarksView(parent: $bookmarkFolder) { url in
                             browsingBookmark = url
                             pane.open(url)
                         }
+                        .transition(.opacity)
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: tab)
+            .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: browsingBookmark)
         }
         .background {
             WumiGlassSurface(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), fallbackMaterial: .hudWindow)
@@ -73,10 +82,20 @@ struct FloatingFilesView: View {
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Theme.hairline(dark: colorScheme == .dark), lineWidth: 0.6)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(0.22), Color.white.opacity(0.07), Color.white.opacity(0.04)]
+                            : [Color.white.opacity(0.80), Color.black.opacity(0.08), Color.black.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
                 .allowsHitTesting(false)
         )
         .sheet(isPresented: $showingSettings) { FloatingFilesSettingsSheet { showingSettings = false } }
+        .onChange(of:controller.dropGeneration) { _,_ in tab = .staging }
         .onChange(of: tab) { _, newValue in
             if case .folder(let root) = newValue, !(pane.currentDirectory?.path.hasPrefix(root.path) ?? false) { pane.open(root) }
         }
@@ -87,7 +106,9 @@ struct FloatingFilesView: View {
         WumiGlassContainer(spacing: 8) {
             HStack(spacing: 5) {
                 tabButton(.staging, title: L("Staging"), symbol: "tray")
-                ForEach(folderTabs, id: \.self) { url in
+                ScrollView(.horizontal,showsIndicators:false) {
+                  HStack(spacing:4) {
+                  ForEach(folderTabs, id: \.self) { url in
                     tabButton(.folder(url), title: url == Self.downloads ? L("Downloads") : PathUtilities.displayName(for: url),
                               symbol: url == Self.downloads ? "arrow.down.to.line" : "folder")
                         .contextMenu {
@@ -99,8 +120,10 @@ struct FloatingFilesView: View {
                             }
                         }
                 }
-                tabButton(.bookmarks, title: L("Bookmarks"), symbol: "bookmark")
-                Spacer(minLength: 8)
+                  tabButton(.bookmarks, title: L("Bookmarks"), symbol: "bookmark")
+                  }.fixedSize(horizontal:true,vertical:false)
+                }.frame(height:36)
+                Spacer(minLength: 2)
                 HStack(spacing: 3) {
                     headerButton("magnifyingglass", L("Miji Search"), identifier: "FileFloating.Search", active: tab == .search) {
                         WumiMotion.withPreferredAnimation(WumiMotion.snappy, reduceMotion: reduceMotion) {
@@ -115,6 +138,9 @@ struct FloatingFilesView: View {
                         }
                     }
                     .accessibilityValue(controller.keepsOpen ? L("On") : L("Off"))
+                    headerButton(controller.mediumSize ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",controller.mediumSize ? "展开到大窗" : "切换为中等尺寸",identifier:"FileFloating.Size") {
+                        controller.toggleSize()
+                    }
                     headerButton("ellipsis", L("File Floating Settings"), identifier: "FileFloating.Settings") { showingSettings = true }
                     headerButton("xmark", L("Close"), identifier: "FileTransit.Collapse") { controller.hide() }
                 }
@@ -386,14 +412,7 @@ struct FloatingFilesSettingsSheet: View {
             .padding(.bottom, 21)
             Form {
                 Section {
-                    Picker(L("Floating Files trigger position"), selection: Binding(get: { app.preferences.fileTransitDockEdge },
-                                                                                 set: { edge in AppModel.shared.updatePreferences { $0.fileTransitDockEdge = edge } })) {
-                        Text(L("Top")).tag(FileTransitDockEdge.top)
-                        Text(L("Left")).tag(FileTransitDockEdge.left)
-                        Text(L("Right")).tag(FileTransitDockEdge.right)
-                    }
-                    .accessibilityIdentifier("FileFloating.ScreenEdge")
-                    note(L("Where Floating Files appears; the same setting as in Settings."))
+                    LabeledContent(L("Floating Files trigger position")) {Text("屏幕顶部居中")}
                     Picker(L("Display"), selection: $screenName) {
                         ForEach(NSScreen.screens, id: \.localizedName) { Text($0.localizedName).tag($0.localizedName) }
                     }
@@ -425,7 +444,7 @@ struct FloatingFilesSettingsSheet: View {
                     }
                     note(L("Dragging items out of Staging leaves the originals in place. A move removes the exported unlocked records; a copy keeps them."))
                     LabeledContent(L("Window Width")) {
-                        Slider(value: $store.configuration.panelWidth, in: 520...1400, step: 10).frame(width: 270)
+                        Slider(value: $store.configuration.panelWidth, in: 560...1400, step: 10).frame(width: 270)
                     }
                     LabeledContent(L("Window Height")) {
                         Slider(value: $store.configuration.panelHeight, in: 280...900, step: 10).frame(width: 270)
@@ -447,11 +466,11 @@ struct FloatingFilesSettingsSheet: View {
     private func zoneBinding(_ keyPath: WritableKeyPath<FileFloatingConfiguration.HotZone, Bool>) -> Binding<Bool> {
         Binding(get: {
             guard let screen else { return false }
-            return store.configuration.hotZone(for: screen, edge: app.preferences.fileTransitDockEdge)[keyPath: keyPath]
+            return store.configuration.hotZone(for: screen, edge: .top)[keyPath: keyPath]
         }, set: { value in
             guard let screen else { return }
-            let key = FileFloatingConfiguration.key(screen, app.preferences.fileTransitDockEdge)
-            var zone = store.configuration.hotZone(for: screen, edge: app.preferences.fileTransitDockEdge)
+            let key = FileFloatingConfiguration.key(screen, .top)
+            var zone = store.configuration.hotZone(for: screen, edge: .top)
             zone[keyPath: keyPath] = value
             store.configuration.screens[key] = zone
         })

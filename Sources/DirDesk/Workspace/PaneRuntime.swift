@@ -26,6 +26,28 @@ final class PaneRuntime: ObservableObject, Identifiable {
         }
     }
 
+    /// Immutable snapshots keep the old table valid during beginUpdates.
+    /// For a plain list the sorted items already contain every row in order.
+    enum Rows: RandomAccessCollection, Sendable {
+        case flat([FileItem])
+        case outline([Row])
+
+        var startIndex: Int { 0 }
+        var endIndex: Int {
+            switch self {
+            case .flat(let items): items.count
+            case .outline(let rows): rows.count
+            }
+        }
+
+        subscript(index: Int) -> Row {
+            switch self {
+            case .flat(let items): .item(items[index], depth: 0)
+            case .outline(let rows): rows[index]
+            }
+        }
+    }
+
     let id: UUID
     @Published private(set) var history: NavigationHistory
     @Published var viewConfiguration: ViewConfiguration {
@@ -33,7 +55,15 @@ final class PaneRuntime: ObservableObject, Identifiable {
             guard oldValue != viewConfiguration else { return }
             if !applyingFolderDisplay { folderDisplayChanged(from: oldValue) }
             // Entering a folder sorts its items once they are loaded, not the previous folder's items now.
-            if !enteringFolder { rebuildRows() }
+            // Resizing a column changes its frame directly. Re-sorting the entire
+            // directory on every drag tick also destroys reusable table cells.
+            if !enteringFolder {
+                var previous = oldValue
+                previous.listColumnWidths = viewConfiguration.listColumnWidths
+                previous.columnBrowserWidths = viewConfiguration.columnBrowserWidths
+                previous.columnWidth = viewConfiguration.columnWidth
+                if previous != viewConfiguration { rebuildRows() }
+            }
             onStateChange?()
         }
     }
@@ -46,10 +76,14 @@ final class PaneRuntime: ObservableObject, Identifiable {
     @Published var searchText: String = "" { didSet { if oldValue != searchText { rebuildRows() } } }
     @Published var searchMode: SearchInputMode = .keyword
     @Published var searchRecursively = true
-    @Published private(set) var items: [FileItem] = []
+    @Published private(set) var items: [FileItem] = [] {
+        didSet { selectionCache = nil }
+    }
     /// Changes only when a successful directory read replaces its contents (including same-URL reloads).
     @Published private(set) var directoryContentRevision = 0
-    @Published private(set) var rows: [Row] = []
+    @Published private(set) var rows: Rows = .flat([])
+    // Each group contributes exactly one header, even with expanded children.
+    var visibleItemCount: Int { rows.count - groups.count }
     @Published private(set) var groups: [FileGroup] = []
     @Published private(set) var loadState: LoadState = .idle
     private(set) var loadFailure: LoadFailure?
@@ -61,6 +95,7 @@ final class PaneRuntime: ObservableObject, Identifiable {
     @Published private(set) var truncated = false
     @Published var selectedIDs: Set<FileIdentity> = [] {
         didSet {
+            selectionCache = nil
             if !applyingSelection {
                 pendingSelection = []
                 pendingSelectionActions = []
@@ -68,7 +103,7 @@ final class PaneRuntime: ObservableObject, Identifiable {
                 selectionTask?.cancel()
                 selectionTask = nil
             }
-            if oldValue != selectedIDs { onSelectionChange?() }
+            if oldValue != selectedIDs { onSelectionChange?(); onStateChange?() }
         }
     }
     @Published private(set) var expandedPaths: Set<String> = []
@@ -84,7 +119,10 @@ final class PaneRuntime: ObservableObject, Identifiable {
         var showsEllipsis = true
     }
 
-    private var childrenCache: [String: [FileItem]] = [:]
+    private var childrenCache: [String: [FileItem]] = [:] {
+        didSet { selectionCache = nil }
+    }
+    private var selectionCache: [FileItem]?
     private var loadGeneration = 0
     private var loadTask: Task<Void, Never>?
     private var loadCancellation: PaneLoadCancellation?
@@ -121,9 +159,17 @@ final class PaneRuntime: ObservableObject, Identifiable {
     private enum PendingSelectionAction { case all, invert }
     private var pendingSelectionActions: [PendingSelectionAction] = []
     /// First visible item of the list, kept by the list view and saved with the session.
-    var scrollAnchorPath: String?
+    var captureScrollAnchor:(()->Void)?
+    var scrollAnchorPath: String? {
+        didSet { if oldValue != scrollAnchorPath {onStateChange?()} }
+    }
     /// Restored from a saved session; the list scrolls to it once after its first load, then clears it.
-    var pendingScrollAnchor: String?
+    var pendingScrollAnchor: String? {
+        didSet {
+            if pendingScrollAnchor != nil { requestScrollRestore?() }
+        }
+    }
+    var requestScrollRestore: (() -> Void)?
     var onStateChange: (() -> Void)?
     var onSelectionChange: (() -> Void)?
     var onDirectoriesChanged: (() -> Void)?
@@ -172,6 +218,7 @@ final class PaneRuntime: ObservableObject, Identifiable {
         state.selectedIdentities = Array(pendingSelection.isEmpty ? selectedIDs : pendingSelection)
         state.expandedPaths = Array(expandedPaths).sorted()
         state.folderDisplayBaseline = folderDisplayBaseline
+        captureScrollAnchor?()
         state.scrollAnchor = scrollAnchorPath
         return state
     }
@@ -190,9 +237,25 @@ final class PaneRuntime: ObservableObject, Identifiable {
     }
 
     var selectedItems: [FileItem] {
-        let all = items + childrenCache.values.flatMap { $0 }
+        guard !selectedIDs.isEmpty else { return [] }
+        if let selectionCache { return selectionCache }
+        let ids = selectedIDs
+        var result: [FileItem] = []
         var seen = Set<FileIdentity>()
-        return all.filter { selectedIDs.contains($0.id) && seen.insert($0.id).inserted }
+        func collect(_ entries: [FileItem]) {
+            for item in entries where ids.contains(item.id) && seen.insert(item.id).inserted {
+                result.append(item)
+                if result.count == ids.count { break }
+            }
+        }
+        collect(items)
+        for children in childrenCache.values {
+            if result.count == ids.count { break }
+            collect(children)
+        }
+        // Don't retain a second copy of a large select-all in inactive tabs.
+        if result.count <= 128 { selectionCache = result }
+        return result
     }
 
     /// Directories this pane needs change notifications for.
@@ -330,10 +393,12 @@ final class PaneRuntime: ObservableObject, Identifiable {
             let folder = DirectoryLoader.item(at: directory)
             guard !Task.isCancelled else { return }
             PathUtilities.prefetchDisplayNames(PathUtilities.ancestors(of: directory))
-            let result = Result { try DirectoryLoader.load(directory: directory, policy: policy, isCancelled: { Task.isCancelled }) }
+            let result = autoreleasepool {
+                Result { try DirectoryLoader.load(directory: directory, policy: policy, isCancelled: { Task.isCancelled }) }
+            }
             guard !Task.isCancelled else { return }
             let loadedItems = (try? result.get().items) ?? []
-            let parents = Self.resolveParents(for: loadedItems.map(\.url))
+            let parents = Self.directoryParents(for: loadedItems, in: directory)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, generation == self.loadGeneration, !cancellation.isCancelled else { return }
@@ -387,10 +452,13 @@ final class PaneRuntime: ObservableObject, Identifiable {
             var tagged = loaded
             DirectoryLoader.fillTags(&tagged, isCancelled: { Task.isCancelled })
             guard !Task.isCancelled else { return }
-            let result = tagged
+            // The bulk reader returns empty tags. If the xattr pass found none,
+            // keep the published rows, including any newer cloud metadata.
+            let result = tagged.contains(where: { !$0.tags.isEmpty }) ? tagged : nil
             await MainActor.run { [weak self] in
                 guard let self, generation == self.loadGeneration else { return }
                 self.tagsTask = nil
+                guard let result else { return }
                 self.items = result
                 self.rebuildRows()
             }
@@ -492,12 +560,11 @@ final class PaneRuntime: ObservableObject, Identifiable {
     private func restorePendingSelection(clearUnmatched: Bool = false) {
         guard loadState == .loaded, !pendingSelection.isEmpty else { return }
         let requested = pendingSelection
-        if rows.count <= 256 {
-            let candidates = rows.compactMap(\.item)
-            let urls = candidates.map(\.url) + requested.map { URL(fileURLWithPath: $0.fallbackPath) }
-            if Self.hasResolvedParents(for: urls, in: resolvedParents) {
-                finishPendingSelection(requested, matched: Self.matchSelection(requested, candidates: candidates, parents: resolvedParents),
-                                       clearUnmatched: clearUnmatched)
+        if rows.count <= 256, requested.count <= 256 {
+            var parents = resolvedParents
+            if let matched = FileSelectionMatcher.match(requested, candidates: rows.lazy.compactMap(\.item),
+                                                        parents: &parents, resolveMissing: false) {
+                finishPendingSelection(requested, matched: matched, clearUnmatched: clearUnmatched)
                 return
             }
         }
@@ -508,17 +575,16 @@ final class PaneRuntime: ObservableObject, Identifiable {
         let known = resolvedParents
         let snapshot = rows
         selectionTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let candidates = snapshot.compactMap(\.item)
-            let urls = candidates.map(\.url) + requested.map { URL(fileURLWithPath: $0.fallbackPath) }
-            let parents = Self.resolveParents(for: urls, known: known)
-            guard !Task.isCancelled else { return }
-            let matched = Self.matchSelection(requested, candidates: candidates, parents: parents)
-            guard !Task.isCancelled else { return }
+            var parents = known
+            guard let matched = FileSelectionMatcher.match(requested, candidates: snapshot.lazy.compactMap(\.item),
+                                                           parents: &parents, resolveMissing: true),
+                  !Task.isCancelled else { return }
+            let resolved = parents
             await MainActor.run { [weak self] in
                 guard let self, generation == self.loadGeneration, rowsVersion == self.rowsRevision,
                       revision == self.selectionRevision else { return }
                 self.selectionTask = nil
-                self.resolvedParents.merge(parents) { _, new in new }
+                self.resolvedParents.merge(resolved) { _, new in new }
                 self.finishPendingSelection(requested, matched: matched, clearUnmatched: clearUnmatched)
             }
         }
@@ -535,12 +601,6 @@ final class PaneRuntime: ObservableObject, Identifiable {
         if (!matched.isEmpty || clearUnmatched), loadTask == nil && childrenTasks.isEmpty && !awaitingLoadedRows {
             pendingSelection = []
         }
-    }
-
-    nonisolated private static func matchSelection(_ requested: Set<FileIdentity>, candidates: [FileItem],
-                                                   parents: [String: String]) -> Set<FileIdentity> {
-        let paths = Set(requested.map { cachedComparablePath(URL(fileURLWithPath: $0.fallbackPath), parents: parents) })
-        return Set(candidates.filter { requested.contains($0.id) || paths.contains(cachedComparablePath($0.url, parents: parents)) }.map(\.id))
     }
 
     static func failure(for error: Error) -> LoadFailure {
@@ -614,7 +674,7 @@ final class PaneRuntime: ObservableObject, Identifiable {
             let loaded = (try? DirectoryLoader.load(directory: url, policy: DirectoryLoadingPolicy(maximumItems: 2000, batchSize: 400),
                                                    isCancelled: { Task.isCancelled }))?.items ?? []
             guard !Task.isCancelled else { return }
-            let parents = Self.resolveParents(for: loaded.map(\.url))
+            let parents = Self.directoryParents(for: loaded, in: url)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, generation == self.loadGeneration, self.childrenRevisions[path] == revision,
@@ -638,6 +698,10 @@ final class PaneRuntime: ObservableObject, Identifiable {
     /// Sorted, filtered top-level items. Large revisions publish asynchronously together with `rows`.
     private(set) var displayItems: [FileItem] = []
 
+    #if DEBUG || WUMI_ACCEPTANCE
+    var cachedChildCount: Int { childrenCache.values.reduce(0) { $0 + $1.count } }
+    #endif
+
     func children(of item: FileItem) -> [FileItem]? { displayedChildren[item.url.path] }
 
     func rebuildRows() {
@@ -656,14 +720,16 @@ final class PaneRuntime: ObservableObject, Identifiable {
         let input = PaneRowDerivation(items: items, children: childrenCache, expandedPaths: expandedPaths,
                                       configuration: viewConfiguration, searchText: searchText, locale: Localizer.shared.locale,
                                       folderTitle: L("Folder"), aliasTitle: L("Alias"), fileTitle: L("File"),
-                                      directorySizes: measuredDirectorySizes)
+                                      directorySizes: measuredDirectorySizes,
+                                      needsVisibleIDs: !selectedIDs.isEmpty || !pendingSelectionActions.isEmpty)
         if input.canRunSynchronously, let output = try? input.build() {
             publishRows(output, revision: revision, generation: generation)
             return
         }
         isRebuildingRows = true
         rowsTask = Task.detached(priority: .userInitiated) { [weak self] in
-            guard let output = try? input.build(), !Task.isCancelled else { return }
+            guard let output = try? autoreleasepool(invoking: { try input.build() }),
+                  !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, generation == self.loadGeneration, revision == self.rowsRevision else { return }
                 self.rowsTask = nil
@@ -674,6 +740,20 @@ final class PaneRuntime: ObservableObject, Identifiable {
 
     private func publishRows(_ output: PaneRowDerivation.Output, revision: Int, generation: Int) {
         guard generation == loadGeneration, revision == rowsRevision else { return }
+        // A selection can arrive while a background sort is running. If it
+        // needs an index that was skipped, derive it off-main on a new revision.
+        if output.visibleIDs == nil && (!selectedIDs.isEmpty || !pendingSelectionActions.isEmpty) {
+            rebuildRows()
+            return
+        }
+        // A collapsed subtree is always reloaded on its next expansion. Keep
+        // its old snapshot only through the current table update, never as a
+        // second directory cache for the remaining lifetime of the tab.
+        if !childrenCache.isEmpty {
+            for path in childrenCache.keys.filter({ !expandedPaths.contains($0) }) {
+                childrenCache.removeValue(forKey: path)
+            }
+        }
         displayItems = output.displayItems
         displayedChildren = output.children
         groups = output.groups
@@ -682,15 +762,15 @@ final class PaneRuntime: ObservableObject, Identifiable {
             awaitingLoadedRows = false
             loadState = .loaded
         }
-        if loadState == .loaded && loadTask == nil && childrenTasks.isEmpty {
-            let kept = selectedIDs.intersection(output.visibleIDs)
+        if let visible = output.visibleIDs, loadState == .loaded && loadTask == nil && childrenTasks.isEmpty {
+            let kept = selectedIDs.intersection(visible)
             if kept != selectedIDs {
                 applyingSelection = true
                 selectedIDs = kept
                 applyingSelection = false
             }
         }
-        if !pendingSelectionActions.isEmpty {
+        if let visible = output.visibleIDs, !pendingSelectionActions.isEmpty {
             let actions = pendingSelectionActions
             pendingSelectionActions = []
             pendingSelection = []
@@ -700,8 +780,8 @@ final class PaneRuntime: ObservableObject, Identifiable {
             var selection = selectedIDs
             for action in actions {
                 switch action {
-                case .all: selection = output.visibleIDs
-                case .invert: selection = output.visibleIDs.subtracting(selection)
+                case .all: selection = visible
+                case .invert: selection = visible.subtracting(selection)
                 }
             }
             selectedIDs = selection
@@ -748,7 +828,10 @@ final class PaneRuntime: ObservableObject, Identifiable {
     private func updateSizeSorting() {
         guard sizeObservationActive, loadState == .loaded, viewConfiguration.sortKey == .size else { stopSizeSorting(); return }
         // An explicit size sort also needs off-screen folders, otherwise scrolling would change its answer.
-        let folders = rows.compactMap(\.item).filter(FolderSizes.needsMeasurement)
+        let folders = rows.compactMap { row -> FileItem? in
+            guard let item = row.item, FolderSizes.needsMeasurement(item) else { return nil }
+            return item
+        }
         sizeSortingVisiblePaths = Set(folders.map { $0.url.path })
         if let current = sizeSortingCurrentPath, !sizeSortingVisiblePaths.contains(current) {
             sizeSortingTask?.cancel()
@@ -821,8 +904,10 @@ final class PaneRuntime: ObservableObject, Identifiable {
         if viewConfiguration.sortKey == key {
             viewConfiguration.sortAscending.toggle()
         } else {
-            viewConfiguration.sortKey = key
-            viewConfiguration.sortAscending = key == .name || key == .kind || key == .fileExtension || key == .tags
+            var configuration = viewConfiguration
+            configuration.sortKey = key
+            configuration.sortAscending = key == .name || key == .kind || key == .fileExtension || key == .tags
+            viewConfiguration = configuration
         }
     }
 
@@ -860,14 +945,12 @@ final class PaneRuntime: ObservableObject, Identifiable {
         return parents
     }
 
-    nonisolated private static func hasResolvedParents(for urls: [URL], in parents: [String: String]) -> Bool {
-        urls.allSatisfy { parents[$0.standardizedFileURL.deletingLastPathComponent().path] != nil }
-    }
-
-    nonisolated private static func cachedComparablePath(_ url: URL, parents: [String: String]) -> String {
-        let standardized = url.standardizedFileURL
-        let parent = standardized.deletingLastPathComponent().path
-        return ((parents[parent] ?? parent) as NSString).appendingPathComponent(standardized.lastPathComponent)
+    // A normal directory has one parent to canonicalize for all of its entries.
+    // Drive's synthetic application folders can point to other locations.
+    nonisolated private static func directoryParents(for items: [FileItem], in directory: URL) -> [String: String] {
+        guard let first = items.first else { return [:] }
+        if ICloudDriveDirectory.isRoot(directory) { return resolveParents(for: items.map(\.url)) }
+        return resolveParents(for: [first.url])
     }
 
     // MARK: Folder sorting and grouping

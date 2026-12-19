@@ -63,40 +63,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         FileOpenRouter.delegate = self
         AppModel.shared.applyAppearance()
         rebuildMainMenuIfNeeded(force: true)
-        NSApp.servicesProvider = ServiceProvider(delegate: self)
-        NSUpdateDynamicServices()
-        restoreOrOpenWindows()
+        if ProjectTrial.enabled {
+            if !UserDefaults.standard.bool(forKey:"DirDeskSnapshotHidden"),
+               let previous=WorkspaceSessionStore.shared.loadAll().last,
+               !previous.tabs.isEmpty,previous.tabs.allSatisfy({!$0.panes.isEmpty}) {
+                _=open(session:previous)
+            } else {
+                newWindow(directory:ApplicationSupport.directory)
+            }
+        } else {
+            NSApp.servicesProvider = ServiceProvider(delegate: self)
+            NSUpdateDynamicServices()
+            restoreOrOpenWindows()
+        }
         installKeyMonitor()
         StatusItemController.shared.install(delegate: self)
-        FloatingFilesController.shared.appDelegate = self
-        DeviceCoordinator.shared.install(delegate: self)
-        registerFloatingFilesShortcut()
-        GlobalSearchController.shared.install()
-        DesktopCoordinator.shared.install(delegate: self)
-        GlobalSearchController.shared.$configuration.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            StatusItemController.shared.install(delegate: self)
-        }.store(in: &cancellables)
-        DesktopCoordinator.shared.$isEnabled.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            StatusItemController.shared.install(delegate: self)
-        }.store(in: &cancellables)
+        ActivityCenter.shared.restart()
         HotZoneController.shared.install()
-        FileFloatingStore.shared.$configuration.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.registerFloatingFilesShortcut()
-        }.store(in: &cancellables)
-        AppModel.shared.$configuration.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.rebuildMainMenuIfNeeded()
-            StatusItemController.shared.install(delegate: self)
-        }.store(in: &cancellables)
-        NotificationCenter.default.publisher(for: .dirDeskLanguageChanged).sink { [weak self] _ in
-            self?.rebuildMainMenuIfNeeded(force: true)
-        }.store(in: &cancellables)
-        NotificationCenter.default.publisher(for: .dirDeskFilesChanged).sink { [weak self] _ in
-            self?.controllers.forEach { controller in
-                controller.model.allPanes.filter { $0.loadState != .idle }.forEach { $0.reload() }
-            }
-        }.store(in: &cancellables)
-        LightningSearchService.shared.startIfAllowed()
-        FolderSyncScheduler.shared.start()
+        FolderBridge.shared.install()
+        if ProjectTrial.enabled && ActivityCenter.shared.enabled && UserDefaults.standard.bool(forKey:"WumiTrialShowActivity") {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.7) { StatusItemController.shared.details() }
+        }
+        FloatingFilesController.shared.appDelegate = self
+        if !ProjectTrial.enabled {
+            DeviceCoordinator.shared.install(delegate: self)
+
+            registerFloatingFilesShortcut()
+            GlobalSearchController.shared.install()
+            DesktopCoordinator.shared.install(delegate: self)
+            GlobalSearchController.shared.$configuration.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+                StatusItemController.shared.install(delegate: self)
+            }.store(in: &cancellables)
+            DesktopCoordinator.shared.$isEnabled.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+                StatusItemController.shared.install(delegate: self)
+            }.store(in: &cancellables)
+
+            FileFloatingStore.shared.$configuration.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+                self?.registerFloatingFilesShortcut()
+            }.store(in: &cancellables)
+            AppModel.shared.$configuration.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+                self?.rebuildMainMenuIfNeeded()
+                StatusItemController.shared.install(delegate: self)
+            }.store(in: &cancellables)
+            NotificationCenter.default.publisher(for: .dirDeskLanguageChanged).sink { [weak self] _ in
+                self?.rebuildMainMenuIfNeeded(force: true)
+            }.store(in: &cancellables)
+            NotificationCenter.default.publisher(for: .dirDeskFilesChanged).sink { [weak self] _ in
+                self?.controllers.forEach { controller in
+                    controller.model.allPanes.filter { $0.loadState != .idle }.forEach { $0.reload() }
+                }
+            }.store(in: &cancellables)
+            LightningSearchService.shared.startIfAllowed()
+            FolderSyncScheduler.shared.start()
+        }
         NotificationCenter.default.publisher(for: LightningSearchActions.stageItemsNotification).receive(on: RunLoop.main).sink { note in
             guard let urls = note.object as? [URL], !urls.isEmpty else { return }
             FileTransitStore.shared.add(urls)
@@ -133,6 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        UsageDashboard.shared.stop()
+        ActivityCenter.shared.clearPreviews()
         DesktopCoordinator.shared.shutdown()
         GlobalSearchController.shared.shutdown()
         GlobalHotKey.shared.shutdown()
@@ -346,6 +367,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard let self else { return event }
             LightningSearchService.shared.userDidInteract()
             guard event.type == .keyDown else { return event }
+            if event.keyCode==38 && event.modifierFlags.intersection([.command,.option,.shift,.control]) == [.command,.option] && ActivityCenter.shared.enabled {
+                StatusItemController.shared.details()
+                return nil
+            }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
             let isTextInput = (NSApp.keyWindow?.firstResponder is NSText) || (NSApp.keyWindow?.firstResponder is NSTextView)
             guard flags.isEmpty, !isTextInput, event.charactersIgnoringModifiers?.lowercased() == "d",

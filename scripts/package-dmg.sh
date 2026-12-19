@@ -25,6 +25,9 @@ DMG="$OUTPUT_DIR/Wumi-$VERSION-$ASSET_ARCH.dmg"
 
 ditto --norsrc --noextattr "$APP_PATH" "$STAGING_DIR/Wumi.app"
 # The public build is ad-hoc signed; Developer ID notarization is not configured.
+for component in "$STAGING_DIR/Wumi.app/Contents/Helpers/miji-extract" "$STAGING_DIR/Wumi.app/Contents/Frameworks/"*.dylib(N); do
+  codesign --force --sign - --timestamp=none "$component"
+done
 codesign --force --sign - --timestamp=none "$STAGING_DIR/Wumi.app"
 codesign --verify --deep --strict "$STAGING_DIR/Wumi.app"
 ln -s /Applications "$STAGING_DIR/Applications"

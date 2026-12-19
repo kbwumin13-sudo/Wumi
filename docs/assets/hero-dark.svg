@@ -1,23 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="380" viewBox="0 0 1280 380">
-<defs><radialGradient id="glow"><stop stop-color="#77a7ff" stop-opacity=".16"/><stop offset="1" stop-color="#77a7ff" stop-opacity="0"/></radialGradient><linearGradient id="blue" x2="1" y2="1"><stop stop-color="#6da9ff"/><stop offset="1" stop-color="#2355e7"/></linearGradient></defs>
-<rect width="1280" height="380" rx="28" fill="#0d1421"/>
-<ellipse cx="1060" cy="180" rx="340" ry="260" fill="url(#glow)"/>
-<g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif">
-<text x="64" y="64" fill="#9aaecb" font-size="13" letter-spacing="3">A NATIVE macOS FILE MANAGER</text>
-<text x="60" y="168" fill="#edf3ff" font-size="88" font-weight="750" letter-spacing="-5">Wumi</text>
-<text x="64" y="223" fill="#edf3ff" font-size="28" font-weight="500">把文件，放回顺手的位置。</text>
-<text x="65" y="264" fill="#9aaecb" font-size="18">A little more room for your files.</text>
-<path d="M65 301h555" stroke="#22344f"/>
-<text x="65" y="335" fill="#9aaecb" font-size="13" letter-spacing="1.5">TABS  /  MULTIPLE PANES  /  QUICK PREVIEWS</text>
-</g>
-<g transform="translate(855 78) rotate(-6 120 112)">
-<rect x="-10" y="22" width="254" height="220" rx="34" fill="#77a7ff" opacity=".05"/>
-<rect width="240" height="216" rx="32" fill="url(#blue)"/>
-<rect x="33" y="38" width="174" height="142" rx="17" fill="white" opacity=".97"/>
-<path d="M79 38v142" stroke="#d5e3ff" stroke-width="3"/>
-<rect x="45" y="58" width="20" height="5" rx="2.5" fill="#7ba6f9"/>
-<rect x="45" y="75" width="20" height="5" rx="2.5" fill="#b2cdfb"/>
-<rect x="45" y="92" width="20" height="5" rx="2.5" fill="#b2cdfb"/>
-<path d="M98 86q0-6 6-6h25l9 10h42q6 0 6 6v43q0 7-7 7h-74q-7 0-7-7z" fill="#4384f5"/>
-<path d="M98 103h88v36q0 7-7 7h-74q-7 0-7-7z" fill="#77afff"/>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="Wumi 1.4 · 原生 macOS 文件管理器">
+<rect width="1280" height="320" rx="28" fill="#0B1122"/>
+<g font-family="-apple-system, BlinkMacSystemFont, Arial, PingFang SC, sans-serif">
+<text x="60" y="65" font-size="18" font-weight="600" fill="#AFC1E5" letter-spacing="2">NATIVE FILE MANAGER FOR macOS</text>
+<text x="54" y="174" fill="#F2F6FF" font-size="104" font-weight="750" letter-spacing="-5">Wumi</text>
+<rect x="349" y="121" width="84" height="46" rx="23" fill="#192947"/><text x="391" y="153" text-anchor="middle" fill="#89EADC" font-size="28" font-weight="700">1.4</text>
+<path d="M60 205h516" stroke="#314361"/>
+<text x="60" y="259" fill="#F2F6FF" font-size="29" font-weight="550">项目工作区　文件中转站　Agent 活动</text></g>
+<rect x="747" y="58" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="747" y="100" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="747" y="142" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="747" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="747" y="226" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="789" y="58" width="34" height="34" rx="8" fill="#82E3D1" opacity="0.68"/><rect x="789" y="100" width="34" height="34" rx="8" fill="#7685EF" opacity="0.80"/><rect x="789" y="142" width="34" height="34" rx="8" fill="#192947" opacity="0.92"/><rect x="789" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="789" y="226" width="34" height="34" rx="8" fill="#88A9FF" opacity="0.64"/><rect x="831" y="58" width="34" height="34" rx="8" fill="#88A9FF" opacity="0.84"/><rect x="831" y="100" width="34" height="34" rx="8" fill="#5565C7" opacity="0.56"/><rect x="831" y="142" width="34" height="34" rx="8" fill="#7685EF" opacity="0.80"/><rect x="831" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="831" y="226" width="34" height="34" rx="8" fill="#5565C7" opacity="0.76"/><rect x="873" y="58" width="34" height="34" rx="8" fill="#7685EF" opacity="1.00"/><rect x="873" y="100" width="34" height="34" rx="8" fill="#88A9FF" opacity="0.84"/><rect x="873" y="142" width="34" height="34" rx="8" fill="#82E3D1" opacity="0.68"/><rect x="873" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="873" y="226" width="34" height="34" rx="8" fill="#82E3D1" opacity="0.88"/><rect x="915" y="58" width="34" height="34" rx="8" fill="#88A9FF" opacity="0.64"/><rect x="915" y="100" width="34" height="34" rx="8" fill="#7685EF" opacity="0.60"/><rect x="915" y="142" width="34" height="34" rx="8" fill="#5565C7" opacity="0.56"/><rect x="915" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="915" y="226" width="34" height="34" rx="8" fill="#7685EF" opacity="1.00"/><rect x="957" y="58" width="34" height="34" rx="8" fill="#7685EF" opacity="0.80"/><rect x="957" y="100" width="34" height="34" rx="8" fill="#82E3D1" opacity="0.88"/><rect x="957" y="142" width="34" height="34" rx="8" fill="#5565C7" opacity="0.96"/><rect x="957" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="957" y="226" width="34" height="34" rx="8" fill="#7685EF" opacity="0.60"/><rect x="999" y="58" width="34" height="34" rx="8" fill="#5565C7" opacity="0.96"/><rect x="999" y="100" width="34" height="34" rx="8" fill="#88A9FF" opacity="0.64"/><rect x="999" y="142" width="34" height="34" rx="8" fill="#88A9FF" opacity="0.84"/><rect x="999" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="999" y="226" width="34" height="34" rx="8" fill="#192947" opacity="0.72"/><rect x="1041" y="58" width="34" height="34" rx="8" fill="#7685EF" opacity="0.60"/><rect x="1041" y="100" width="34" height="34" rx="8" fill="#192947" opacity="0.92"/><rect x="1041" y="142" width="34" height="34" rx="8" fill="#192947" opacity="0.72"/><rect x="1041" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="1041" y="226" width="34" height="34" rx="8" fill="#88A9FF" opacity="0.84"/><rect x="1083" y="58" width="34" height="34" rx="8" fill="#5565C7" opacity="0.76"/><rect x="1083" y="100" width="34" height="34" rx="8" fill="#82E3D1" opacity="0.68"/><rect x="1083" y="142" width="34" height="34" rx="8" fill="#7685EF" opacity="0.60"/><rect x="1083" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="1083" y="226" width="34" height="34" rx="8" fill="#5565C7" opacity="0.96"/><rect x="1125" y="58" width="34" height="34" rx="8" fill="#192947" opacity="0.92"/><rect x="1125" y="100" width="34" height="34" rx="8" fill="#5565C7" opacity="0.96"/><rect x="1125" y="142" width="34" height="34" rx="8" fill="#7685EF" opacity="1.00"/><rect x="1125" y="184" width="34" height="34" rx="8" fill="#192947" opacity="0.52"/><rect x="1125" y="226" width="34" height="34" rx="8" fill="#0DAEA3" opacity="0.56"/>
+<circle cx="954" cy="160" r="96" fill="#0B1122"/><circle cx="954" cy="160" r="75" fill="none" stroke="#314361" stroke-width="15"/>
+<path d="M954 85a75 75 0 1 1-71 51" fill="none" stroke="#F2F6FF" stroke-width="15" stroke-linecap="round"/>
+<path d="M915 136l18 49 21-35 21 35 18-49" fill="none" stroke="#F2F6FF" stroke-linecap="round" stroke-linejoin="round" stroke-width="15"/>
+<circle cx="1018" cy="121" r="22" fill="#0B1122"/><circle cx="1018" cy="121" r="15" fill="#32CF83"/></svg>

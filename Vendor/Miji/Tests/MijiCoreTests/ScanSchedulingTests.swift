@@ -1190,3 +1190,61 @@ private final class ManualIndexScheduler: @unchecked Sendable {
         return true
     }
 }
+
+extension ScanSchedulingTests {
+    func testOrdinaryFileBurstAcrossRoots() throws {
+        let radius = 55
+        let main = try savedRoot()
+        let stateURL = directory.appendingPathComponent("batch.json")
+        var state = IncrementalIndexState()
+        for n in 0..<radius {
+            let url = n == 0 ? source! : directory.appendingPathComponent("folder-\(n)")
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let entry = try VolumeIdentity.root(for:url)
+            if n > 0 { try db.saveRoot(entry) }
+            state.roots[entry.id] = .init(path:entry.path, cursor:FSEventsGetCurrentEventId(), pending:[])
+        }
+        try state.write(stateURL)
+        let scheduler = ManualIndexScheduler()
+        let service = IndexService(database:db,extractor:{_,_ in ExtractedContent()}, watchEvents:false,
+                                   stateURL:stateURL,resources:{IndexResourceState()},
+                                   scheduling:scheduler.policy(clock:SliceClock(step:0)))
+        defer {service.stopAndWait()}
+        var prefs = IndexingPreferences()
+        prefs.autoAddExternal=false
+        prefs.images=false
+        prefs.documents=false
+        service.configure(prefs)
+        XCTAssertTrue(scheduler.runNext())
+        XCTAssertEqual(service.currentState.roots.count,radius)
+        for n in 0...30 {
+            let name = "update-\(n).txt"
+            try write(name,"new")
+            let start = ProcessInfo.processInfo.systemUptime
+            service.receiveEvents([FileChangeEvent(path:source.appendingPathComponent(name).path,flags:FileChangeEvent.exactFileFlag)])
+            let ingest = ProcessInfo.processInfo.systemUptime - start
+            for _ in 0..<300 where scheduler.pendingCount == 0 { usleep(5000) }
+            let begin = ProcessInfo.processInfo.systemUptime
+            XCTAssertTrue(scheduler.runNext())
+            let run = ProcessInfo.processInfo.systemUptime - begin
+            XCTAssertTrue(try paths().contains(name))
+            XCTAssertTrue(service.currentState.roots[main.id]?.pending.isEmpty == true)
+            print("EVENTMS",n,ingest*1000,run*1000)
+        }
+    }
+}
+
+extension ScanSchedulingTests {
+    func testOnlyOrdinaryFileBatchesMayReuseRootIdentity() {
+        let regular = FileChangeEvent.exactFileFlag
+        XCTAssertTrue(FileChangeEvent(path: "/a", flags: regular).isOrdinaryFileChange)
+        XCTAssertFalse(FileChangeEvent(path: "/a").isOrdinaryFileChange)
+        for flag in [kFSEventStreamEventFlagItemIsDir, kFSEventStreamEventFlagItemIsSymlink,
+                     kFSEventStreamEventFlagMustScanSubDirs, kFSEventStreamEventFlagUserDropped,
+                     kFSEventStreamEventFlagKernelDropped, kFSEventStreamEventFlagEventIdsWrapped,
+                     kFSEventStreamEventFlagHistoryDone, kFSEventStreamEventFlagRootChanged,
+                     kFSEventStreamEventFlagMount, kFSEventStreamEventFlagUnmount] {
+            XCTAssertFalse(FileChangeEvent(path: "/a", flags: regular | UInt32(flag)).isOrdinaryFileChange)
+        }
+    }
+}

@@ -6,6 +6,7 @@ import SwiftUI
 struct TabStripView: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var controller: WorkspaceController
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dropTargetedTabID: UUID?
 
@@ -56,11 +57,19 @@ struct TabStripView: View {
                             .accessibilityLabel(L("New Tab"))
                         }
                     }
-                    .padding(.horizontal, 2)
+                    .padding(.leading, 2)
+                    .padding(.trailing, 10)
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .animation(WumiMotion.resolve(WumiMotion.snappy, reduceMotion: reduceMotion), value: model.tabs.map(\.id))
                 }
+                .mask(
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 14)
+                    }
+                )
                 .onChange(of: model.activeTabID) { _, id in
                     if reduceMotion { proxy.scrollTo(id) }
                     else { withAnimation(WumiMotion.quick) { proxy.scrollTo(id) } }
@@ -72,7 +81,9 @@ struct TabStripView: View {
         .padding(.leading, 14 + controller.tabStripLeadingInset)
         .padding(.trailing, 12)
         .frame(height: WorkspaceWindow.titleRowHeight, alignment: .center)
-        .background(alignment: .bottom) { Divider() }
+        .background(alignment: .bottom) {
+            Rectangle().fill(Theme.hairline(dark: colorScheme == .dark)).frame(height: 0.5)
+        }
         .contentShape(Rectangle())
         .gesture(WindowDragGesture())
         .onTapGesture(count: 2) { controller.window?.performZoom(nil) }

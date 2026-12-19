@@ -14,7 +14,7 @@ public struct IndexChange: Sendable {
 
 enum IndexRelativePath {
     static func validated(_ path: String) -> Bool {
-        path.isEmpty || (!path.hasPrefix("/") && !path.utf8.contains(0) && !path.split(separator:"/",omittingEmptySubsequences:false).contains { $0.isEmpty || $0 == "." || $0 == ".." })
+        path.isEmpty || (path.utf8.first != 47 && !path.utf8.contains(0) && !path.split(separator:"/",omittingEmptySubsequences:false).contains { $0.isEmpty || $0 == "." || $0 == ".." })
     }
     static func from(_ path: String, root: String) -> String? {
         // Compare complete components, rather than dropping root.count from a
@@ -32,16 +32,32 @@ enum IndexRelativePath {
     static func contains(_ parent: String, _ child: String) -> Bool {
         parent.isEmpty || parent == child || child.hasPrefix(parent + "/")
     }
+    // All callers operate on validated relative paths. Walk slash bytes once,
+    // retaining Swift's Unicode-aware String equality for set lookups.
+    private static func visitParents(_ path: String, minimumDepth: Int = 0,
+                                     _ visit: (String, Int) -> Bool) {
+        let bytes = path.utf8
+        var depth = 0
+        for index in bytes.indices where bytes[index] == 47 {
+            depth += 1
+            guard depth >= minimumDepth else { continue }
+            let parent = String(decoding: bytes[..<index], as: UTF8.self)
+            // The historical depth rule uses Character boundaries. In a name
+            // starting with a combining mark, "/" can share a grapheme.
+            let level = minimumDepth == 0 ? depth : parent.split(separator: "/").count
+            if level >= minimumDepth && !visit(parent, level) { return }
+        }
+    }
     static func coalescing(_ paths: [String]) -> [String] {
-        let unique=Set(paths.filter(validated))
+        let unique = Set(paths.filter(validated))
         if unique.contains("") { return [""] }
         return unique.filter { path in
-            var parent=(path as NSString).deletingLastPathComponent
-            while !parent.isEmpty {
-                if unique.contains(parent) { return false }
-                parent=(parent as NSString).deletingLastPathComponent
+            var covered = false
+            visitParents(path) { parent, _ in
+                covered = unique.contains(parent)
+                return !covered
             }
-            return true
+            return !covered
         }.sorted()
     }
     /// Under pressure widen only to affected subdirectories, never to the
@@ -51,37 +67,32 @@ enum IndexRelativePath {
     static func compacting(_ paths: [String], limit: Int = 8_192, minimumDepth: Int = 4) -> [String] {
         let paths=coalescing(paths)
         guard paths.count > limit else { return paths }
-        var counts:[String:Int]=[:]
+        var counts: [String: (count: Int, depth: Int)] = [:]
         for path in paths {
-            var parent=(path as NSString).deletingLastPathComponent
-            while !parent.isEmpty {
-                if parent.split(separator:"/").count >= minimumDepth { counts[parent,default:0] += 1 }
-                parent=(parent as NSString).deletingLastPathComponent
+            visitParents(path, minimumDepth: minimumDepth) { parent, depth in
+                counts[parent, default: (0, depth)].count += 1
+                return true
             }
         }
-        let candidates=counts.keys.filter {counts[$0]! > 1}.sorted {
-            let a=$0.split(separator:"/").count,b=$1.split(separator:"/").count
-            if a != b {return a > b}
-            if counts[$0] != counts[$1] {return counts[$0]! > counts[$1]!}
-            return $0 < $1
+        let candidates = counts.filter { $0.value.count > 1 }.sorted {
+            if $0.value.depth != $1.value.depth { return $0.value.depth > $1.value.depth }
+            if $0.value.count != $1.value.count { return $0.value.count > $1.value.count }
+            return $0.key < $1.key
         }
-        var selected=Set<String>(),reductions:[String:Int]=[:],remaining=paths.count
-        for parent in candidates where remaining > limit {
-            // Carry each reduction to its ancestors once. Comparing against
-            // every selected sibling made wide event storms quadratic while
-            // the service lock was held.
-            let covered=counts[parent]! - (reductions[parent] ?? 0)
-            guard covered > 1 else {continue}
-            remaining -= covered-1
+        guard !candidates.isEmpty else { return paths }
+        var selected = Set<String>(), reductions: [String: Int] = [:], remaining = paths.count
+        for (parent, info) in candidates {
+            guard remaining > limit else { break }
+            // Carry each reduction to eligible ancestors exactly once.
+            let covered = info.count - (reductions[parent] ?? 0)
+            guard covered > 1 else { continue }
+            remaining -= covered - 1
             selected.insert(parent)
-            var ancestor=(parent as NSString).deletingLastPathComponent
-            while !ancestor.isEmpty {
-                reductions[ancestor,default:0] += covered-1
-                ancestor=(ancestor as NSString).deletingLastPathComponent
+            visitParents(parent, minimumDepth: minimumDepth) { ancestor, _ in
+                reductions[ancestor, default: 0] += covered - 1
+                return true
             }
         }
-        // A root with thousands of direct child files has no narrower common
-        // directory. Keep their exact paths instead of inventing a full scan.
         return coalescing(paths + selected)
     }
     /// Package children contribute to the package signature, not separate rows.

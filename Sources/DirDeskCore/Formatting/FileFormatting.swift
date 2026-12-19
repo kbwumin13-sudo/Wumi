@@ -26,6 +26,17 @@ public enum FileSizeFormatter {
         case capacity
     }
 
+    // Only three precisions occur. Configure each formatter once and never mutate it during rendering.
+    private static let formatters: [NumberFormatter] = (0...2).map { places in
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = places
+        formatter.roundingMode = .halfUp
+        formatter.usesGroupingSeparator = false
+        return formatter
+    }
+
     /// Decimal uses 1000-based KB/MB/GB; binary uses KiB/MiB/GiB. Values below one unit are shown in bytes ("445 B").
     public static func string(_ bytes: Int64, unit: FileSizeUnit = .decimal, style: Style = .file) -> String {
         let base: Double = unit == .decimal ? 1000 : 1024
@@ -54,12 +65,7 @@ public enum FileSizeFormatter {
             let rounded = (value * scale).rounded() / scale
             places = decimals(for: rounded)
         }
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = places
-        formatter.roundingMode = .halfUp
-        formatter.usesGroupingSeparator = false
+        let formatter = formatters[places]
         let text = formatter.string(from: NSNumber(value: value)) ?? String(format: "%.\(places)f", value)
         return "\(text) \(units[index])"
     }
