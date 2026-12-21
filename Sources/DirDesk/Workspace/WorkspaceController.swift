@@ -299,18 +299,20 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, BrowserAc
             _ = folder
         }
         for file in files {
-            let target = resolveAlias(file.url)
-            var isDirectory: ObjCBool = false
-            if file.isAliasFile, FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory), isDirectory.boolValue {
-                pane.open(target)
-                continue
+            if file.isAliasFile {
+                let target = resolveAlias(file.url)
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                    pane.open(target)
+                    continue
+                }
             }
             // Like the original, opening a ZIP/7Z/RAR extracts it into its folder instead of handing it to another app.
             if !file.isAliasFile, ArchiveService.browsableExtensions.contains(file.fileExtension.lowercased()) {
                 extract(file, to: nil)
                 continue
             }
-            NSWorkspace.shared.open(file.url)
+            NSWorkspace.shared.open(file.url, configuration: .init(), completionHandler: nil)
             LibraryModel.shared.recordVisit(file.url)
         }
     }

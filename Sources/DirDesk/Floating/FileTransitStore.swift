@@ -489,12 +489,12 @@ final class FileTransitStore: ObservableObject {
             return showError(L("The file for this item can’t be found."))
         }
         if record.kind == .link, let link = record.linkURL {
-            NSWorkspace.shared.open(link)
+            NSWorkspace.shared.open(link, configuration: .init(), completionHandler: nil)
         } else if let url = fileURL(record) {
             if record.kind == .directory, record.originalPath != nil {
                 FloatingFilesController.shared.showInMainWindow(url: url, select: false)
             } else {
-                NSWorkspace.shared.open(url)
+                NSWorkspace.shared.open(url, configuration: .init(), completionHandler: nil)
             }
         }
     }

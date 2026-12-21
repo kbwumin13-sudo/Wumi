@@ -387,7 +387,7 @@ final class FloatingFilesController: NSObject, NSWindowDelegate, BrowserActionHa
         if let folder = items.first(where: \.isBrowsableFolder) {
             pane.open(folder.url)
         }
-        for file in items where !file.isBrowsableFolder { NSWorkspace.shared.open(file.url) }
+        for file in items where !file.isBrowsableFolder { NSWorkspace.shared.open(file.url, configuration: .init(), completionHandler: nil) }
     }
 
     func contextMenu(for items: [FileItem], in pane: PaneRuntime) -> NSMenu {

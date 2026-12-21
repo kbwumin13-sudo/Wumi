@@ -351,6 +351,23 @@
           "static restores original directory",
           model.activePane.currentDirectory?.path == right.path)
         controller.openNamedWorkspace(a.id)
+        let previousTab = model.activeTab
+        let priorPaths = previousTab.panes.map { $0.currentDirectory }
+        let countBeforeReveal = model.tabs.count
+        guard ActivityCenter.openProjectDirectory(right, in: controller) else {
+          throw Failure("could not open status project")
+        }
+        let revealed = model.activeTab
+        check("project shortcut uses a separate ungrouped tab even for a saved workspace path",
+          revealed.namedWorkspaceID == nil && revealed.activePane.currentDirectory?.path == right.path
+            && previousTab.panes.map { $0.currentDirectory } == priorPaths
+            && model.tabs.count == countBeforeReveal + 1)
+        model.selectTab(previousTab.id)
+        check("reopening the same project reuses only its independent tab",
+          ActivityCenter.openProjectDirectory(right, in: controller)
+            && model.activeTabID == revealed.id && model.tabs.count == countBeforeReveal + 1)
+        model.selectTab(previousTab.id)
+        _ = model.closeTab(revealed.id)
         func checkResources() async throws {
           let initial = model.activeTabID
           let items: [ProjectLibrary.Resource] = [

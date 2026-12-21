@@ -80,8 +80,10 @@ final class LightningSearchService: ObservableObject {
     func userDidInteract() {
         guard let host, !Self.isReadOnly else { return }
         interactionDeadline = .now + .milliseconds(350)
-        host.setUserActive(true)
         guard interactionResume == nil else { return }
+        // Never wait for the durable index checkpoint from an AppKit event.
+        // Serialize both edges with host replacement and shutdown.
+        setupQueue.async { host.setUserActive(true) }
         interactionResume = Task { @MainActor [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
@@ -92,7 +94,7 @@ final class LightningSearchService: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.interactionResume = nil
-            self.host?.setUserActive(false)
+            self.setupQueue.async { host.setUserActive(false) }
         }
     }
 
@@ -193,6 +195,7 @@ final class LightningSearchService: ObservableObject {
     }
     private func launch(updateRoots: Bool = false) {
         guard !ProjectTrial.enabled else { return }
+        interactionResume?.cancel(); interactionResume = nil
         catalogRefresh?.cancel(); catalogRefresh = nil; pendingContentChange = false
         isStarted = true; indexFlag.set()
         let cancel = LightningFlag(); indexFlag = cancel

@@ -1,21 +1,45 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
-  <img src="docs/assets/hero-light.svg" alt="Wumi 1.4 · 项目工作区、文件中转站与 Agent 活动" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-1.5-dark.png">
+  <img src="docs/assets/banner-1.5-light.png" alt="Wumi 1.5 · 同一项目的多个会话在菜单栏并排显示" width="100%">
 </picture>
 
 <p align="center">
-  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.4.0/Wumi-1.4.0-arm64.dmg"><strong>下载 Wumi 1.4.0</strong></a>　·　
-  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.4.0/Wumi-1.4.0-demo.mp4">观看 25 秒演示</a>　·　
-  <a href="docs/releases/v1.4.0.md">完整更新</a>　·　
-  <a href="docs/benchmarks/v1.4.0.md">性能实测</a>　·　
+  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-arm64.dmg"><strong>下载 Wumi 1.5.0</strong></a>　·　
+  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-demo.mp4">下载 23 秒演示</a>　·　
+  <a href="docs/releases/v1.5.0.md">完整更新</a>　·　
+  <a href="docs/benchmarks/v1.5.0.md">性能实测</a>　·　
   <a href="README.en.md">English</a>
 </p>
 
-Wumi 是一款原生 macOS 文件管理器。假设你在做一本画册，原片、文稿和排版文件分散在几个目录里。把这些目录存成一个项目，下一次打开就可以继续选片、核对文稿，把要发给印厂的文件放进中转站，最后一次拖出。
+Wumi 是一款原生 macOS 文件管理器。把分散的目录存成项目，跨文件夹收集要交付的文件，还能在菜单栏跟进 Codex 和 Antigravity 的工作。
 
-[![Wumi 1.4 动态演示，依次展示项目切换、暂存浮窗、Agent 交付、三维用量图和后台性能](docs/assets/wumi-1.4-motion.gif)](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.4.0/Wumi-1.4.0-demo.mp4)
+[![Wumi 1.5 动画预览，展开会话、并排查看两个客户端、添加项目目录](docs/assets/wumi-1.5-motion.gif)](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-demo.mp4)
 
-<sub>点击动图下载 1080p 无声演示。界面使用示例文件和模拟用量，末尾展示 1.4 开发期间的分项实测。</sub>
+<sub>点击动图下载 1080p 无声短片。画面由原生界面使用示例项目、会话和模拟用量渲染，转场经剪辑。片尾展示开发期间的预览测试与文件事件回放。</sub>
+
+## 同一个项目，分清每个会话
+
+假设你正在做「星野画册」。Codex 在校对目录，另一个会话在生成印刷版 PDF，Antigravity 还在整理原片。展开菜单栏里的 **W**，项目名下会列出各自的会话名、状态和用时。重名或没有标题时，用短编号区分。
+
+面板会先随内容向下展开。高度不够时，Codex 和 Antigravity 可以左右并排。展开历史或用量图后，整个面板会重新调整大小，无需滚动或翻页。绿珠表示进行中，琥珀色提醒你处理，蓝点表示还有文件待验收。
+
+<img align="right" src="docs/assets/agent-links-1.5.png" width="340" alt="Agent 项目关联窗口，可添加父目录或单个项目">
+
+### 让新项目自动出现
+
+1. 在「工作区」菜单中选择「启用 Agent 活动」。悬停在菜单栏的 **W** 上，或在 Wumi 里按 **⌥⌘J**。
+2. 点面板右上角的「管理项目关联」，选择「添加父目录…」。例如选中 `Projects`，以后在 `Projects/星野画册/排版` 工作的会话就会显示为「星野画册」。新建的一级项目目录也会自动生效。
+3. 散落在别处的目录用「添加单个项目…」。只想更改一条会话时，在该行「…」中选择「关联项目…」。随时可选「恢复自动识别」。
+
+关联只影响菜单栏显示和项目跳转。原有工作区、资源组与交付清单位置保持不变。Codex 只取会话名称，不用第一条消息代替标题。
+
+<br clear="right">
+
+### 从任务回到文件
+
+从会话菜单回到项目目录，已有标签可以复用。识别到交付清单后，直接预览文件、定位原件或送进中转站。任务完成后仍由你确认验收。展开今日用量，可旋转和缩放近十周的图表。API 估值仅供参考。
+
+公开版默认关闭 Agent 活动。启用后会读取本机会话元数据和用量，并利用已有登录查询额度。Gemini CLI、Claude Code 和 DeepSeek Harness 可分别开启。[数据来源、权限与交付清单格式](docs/Wumi-R2.md)
 
 ## 从项目开始，到文件交付
 
@@ -25,34 +49,19 @@ Wumi 是一款原生 macOS 文件管理器。假设你在做一本画册，原�
 
 **在其他应用里用上这些目录。** 在项目栏「目录」中启用 **⇧⌥⌘G**，在打开或保存对话框里呼出当前窗格、项目常用和最近访问的目录。可直接拖入或复制路径。可选的原生直达需要辅助功能权限，默认关闭，保存和覆盖由你确认。
 
-<img align="right" src="docs/assets/agent-1.4.png" width="310" alt="示例任务完成后，菜单栏面板列出待验收的春季画册和两端额度">
+## 大文件预览和后台索引
 
-## 在菜单栏看进度
+长 Markdown 和表格优先渲染可见内容。扫描版 PDF 的缩略图在后台按需生成，文件夹按展开层级读取，压缩包目录树移到后台构建。从中转站打开文件和链接时，Wumi 异步发起系统打开请求。
 
-从「工作区」菜单启用 **Agent 活动**，悬停在菜单栏的 W 上，或在 Wumi 内按 **⌥⌘J**。绿珠表示任务在运行，琥珀色表示等你处理，红色表示失败。任务完成时会亮起绿勾，蓝点提醒你还有文件待验收。
+内置觅迹把系统盘分成七路监听，仍共用原来的索引。遇到可定位的事件缺口，先补查受影响区域。长扫描会保存目录进度，重启后可接着扫描。电池供电、低电量或高温时会放慢没有优先任务的整盘核对。
 
-- 自动识别 Codex Desktop 和 Antigravity 的本地任务目录。项目路径不唯一时不猜测归属。
-- 会话匹配的交付清单出现后，点文件可预览、定位、送进中转站或验收。状态和验收结果分别记录。
-- 展开今日用量，可旋转、缩放近十周的三维图表。Token、缓存、额度和重置时间分开显示。API 等价估值不代表实际账单。
-
-公开版默认关闭 Agent 活动。启用后会读取本地会话元数据和用量，并使用已有登录查询额度。Gemini CLI、Claude Code 和 DeepSeek Harness 可分别开启。[数据来源、权限与交付清单格式](docs/Wumi-R2.md)
-
-<br clear="right">
-
-## 这次还改了哪些后台工作
-
-文件集中写入时，内置觅迹先合并重复的索引路径。普通文件变化不再逐次重新探测挂载根。Wumi 在大目录里先缩小选区匹配范围，调整列宽时不再重排全部文件。日志和交付文件按块读取，内存里只保留这一步需要的内容。
-
-| 同一台 Mac 上的独立任务 | 优化前 | 1.4.0 复测 |
+| 开发阶段的独立对照 | 优化前 | 优化后 |
 | --- | ---: | ---: |
-| 合并 9,000 条集中索引变更 | 465.9 ms | **20.0 ms** |
-| 在 5 万项中恢复单项选区 | 263.0 ms | **26.0 ms** |
-| 5 万项按大小排序 | 20.9 ms | **11.8 ms** |
-| 统计约 47 MiB 日志的今日用量 | 127.3 ms | **32.1 ms** |
-| 汇总 60 天、480 份用量日志的内存峰值 | 134.8 MiB | **8.6 MiB** |
-| 校验 64 MiB 交付文件的内存峰值 | 66.0 MiB | **2.3 MiB** |
+| 3,500 段 Markdown，主线程最大心跳间隔 | 3,637 ms | **36 ms** |
+| 3,500 行表格，主线程最大心跳间隔 | 1,730 ms | **63 ms** |
+| 已有 10,788 条待处理路径，追加 12 批事件的检查点耗时中位数 | 306.3 ms | **60.7 ms** |
 
-各行取对应优化前实现和正式版核心代码运行合成数据的中位数。索引合并只计变更队列处理，内存只计独立测量进程。开发后期 5,000 项整窗复测中，总耗时基本持平，CPU 时间增加 2.9%。[查看分轮对照、适用范围和原始样本](docs/benchmarks/v1.4.0.md)
+前两行反映预览时主线程最长多久没有响应探针。最后一行只测索引队列写入检查点的开销。另一次应用更新回放中，3,237 条包内事件经 103 批合并，暂停消费时队列只留下一个待处理应用包。[方法、数据和正式版复测](docs/benchmarks/v1.5.0.md) · [1.4 的用量、交付与大目录实验](docs/benchmarks/v1.4.0.md)
 
 ## 日常文件管理
 
@@ -62,7 +71,7 @@ Wumi 是一款原生 macOS 文件管理器。假设你在做一本画册，原�
 
 ## 安装与构建
 
-适用于 **Apple Silicon，macOS 15 或更新版本**。[下载 DMG](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.4.0/Wumi-1.4.0-arm64.dmg) 后把 Wumi 拖入「应用程序」。公开包使用 ad-hoc 签名，未经 Apple 公证。首次启动和校验步骤见[安装说明](docs/构建与运行.md)。
+适用于 **Apple Silicon，macOS 15 或更新版本**。[下载 DMG](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-arm64.dmg) 后把 Wumi 拖入「应用程序」。公开包使用 ad-hoc 签名，未经 Apple 公证。首次启动和校验步骤见[安装说明](docs/构建与运行.md)。
 
 从源码构建需要 Xcode、Swift 6.2+ 和 `rustc`。读取 DeepSeek 的压缩日志还需要构建机安装 Homebrew zstd。
 

@@ -159,3 +159,69 @@ extension AgentStatusTests {
     }
   }
 }
+
+extension AgentStatusTests {
+  func testStatusProjectsUseOnlyTheFirstDirectoryInsideTheConfiguredParent() throws {
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let parent = base.appendingPathComponent("projects", isDirectory: true)
+    try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: base) }
+    let index = try XCTUnwrap(DesktopSessionCatalog.ProjectsRoot(parent))
+    for name in ["dirdesk", "mac 搜索", "下载器", "dirdesk 外观发布", "新建 + 100%"] {
+      let project = parent.appendingPathComponent(name, isDirectory: true)
+      let nested = project.appendingPathComponent("src/projects/client", isDirectory: true)
+      try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+      for url in [project, nested] {
+        let local = try XCTUnwrap(DesktopSessionCatalog.localDirectory(url, home: base))
+        XCTAssertEqual(index.projectDirectory(for: local)?.path, project.resolvingSymlinksInPath().path)
+      }
+    }
+    let sibling = base.appendingPathComponent("projects-old/dirdesk", isDirectory: true)
+    try fm.createDirectory(at: sibling, withIntermediateDirectories: true)
+    let link = parent.appendingPathComponent("shortcut")
+    try fm.createSymbolicLink(at: link, withDestinationURL: sibling)
+    for url in [parent, sibling, link, parent.appendingPathComponent(".hidden/tools", isDirectory: true)] {
+      XCTAssertNil(index.projectDirectory(for: url.resolvingSymlinksInPath()))
+    }
+    XCTAssertNil(DesktopSessionCatalog.ProjectsRoot(URL(fileURLWithPath: "/")))
+  }
+}
+
+extension AgentStatusTests {
+  func testCodexTitleNeverSubstitutesTheInitialPromptForAName() throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let logs = home.appendingPathComponent("sessions")
+    try fm.createDirectory(at: logs, withIntermediateDirectories: true)
+    let url = DesktopSessionCatalog.database(.codex, home: home, codexHome: home)
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+    defer { sqlite3_close(db) }
+    let id = UUID()
+    let log = logs.appendingPathComponent(id.uuidString + ".jsonl")
+    try Data().write(to: log)
+    func execute(_ body: String) {
+      XCTAssertEqual(sqlite3_exec(db, body, nil, nil, nil), SQLITE_OK)
+    }
+    func read() throws -> DesktopSessionCatalog.Entry {
+      try XCTUnwrap(DesktopSessionCatalog.read(.codex, home: home, codexHome: home, recent: true).first)
+    }
+    execute("""
+      CREATE TABLE threads(id TEXT PRIMARY KEY,updated_at INTEGER,rollout_path TEXT,cwd TEXT,
+      originator TEXT,archived INTEGER,attached_thread_parent_id TEXT,title TEXT);
+      INSERT INTO threads VALUES ('\(id.uuidString.lowercased())',strftime('%s','now'),
+      '\(log.path.replacingOccurrences(of: "'", with: "''"))',NULL,'Codex Desktop',0,NULL,'private first message');
+      """)
+    XCTAssertNil(try read().sessionName)
+    execute("ALTER TABLE threads ADD COLUMN name TEXT")
+    execute("UPDATE threads SET name='   '")
+    XCTAssertNil(try read().sessionName)
+    execute("UPDATE threads SET name='  整理' || char(10) || ' 资料  '")
+    XCTAssertEqual(try read().sessionName, "整理 资料")
+    execute("UPDATE threads SET updated_at=1, name='已改名'")
+    XCTAssertTrue(DesktopSessionCatalog.read(.codex, home: home, codexHome: home, recent: true).isEmpty)
+    XCTAssertEqual(DesktopSessionCatalog.names(for: [id], source: .codex, database: url)[id], "已改名")
+  }
+}

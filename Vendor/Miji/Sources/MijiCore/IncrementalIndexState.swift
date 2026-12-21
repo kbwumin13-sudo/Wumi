@@ -122,14 +122,52 @@ struct IncrementalIndexState: Codable {
     struct Root: Codable {
         var path: String
         var cursor: UInt64
+        // Different streams can deliver IDs out of order. The legacy cursor
+        // is the safe low-water mark for a layout change or a downgrade.
+        var watchCursors: [String: UInt64]? = nil
+        func startingCursors(keys: [String]) -> [String: UInt64] {
+            if let watchCursors, Set(watchCursors.keys) == Set(keys) { return watchCursors }
+            return Dictionary(uniqueKeysWithValues: keys.map { ($0, cursor) })
+        }
+        mutating func advanceCursor(_ id: UInt64, region: IndexWatchRegion) {
+            guard id != UInt64.max else { return }
+            if watchCursors == nil { watchCursors = startingCursors(keys: region.keys) }
+            guard let previous = watchCursors?[region.scope], id > previous else { return }
+            watchCursors?[region.scope] = id
+            cursor = watchCursors?.values.min() ?? cursor
+        }
         var pending: [String]
         var inFlight: [String] = []
+        /// Scheduling hints only. The actual repairs remain in pending or
+        /// inFlight, including when an older host opens this journal.
+        var gapScopes: [String]? = nil
+        mutating func claimIndependentRepair() {
+            guard var gaps = gapScopes, !gaps.isEmpty else { return }
+            let active = inFlight.filter { !$0.isEmpty }
+            guard active.filter({ $0 != priorityInFlight }).count == 1 else { return }
+            while let i = gaps.firstIndex(where: { gap in
+                !active.contains { IndexRelativePath.contains($0, gap) || IndexRelativePath.contains(gap, $0) }
+            }) {
+                let gap = gaps.remove(at: i)
+                guard pending.contains(gap) else { continue }
+                pending.removeAll { $0 == gap }
+                inFlight.append(gap)
+                break
+            }
+            gapScopes = gaps.isEmpty ? nil : gaps
+        }
         /// Exact changes can interrupt broad scans. Keep both the cursor and
         /// any claimed paths replayable across a crash or host handoff.
         var priority: [String]? = nil
         var priorityInFlight: String? = nil
-        /// Written by earlier versions only. Interrupted scans now restart from their scope.
+        /// Legacy traversal without a seen set. Never use it to prune.
         var scan: FileScanCheckpoint? = nil
+        /// Only active traversals have progress. Old hosts ignore these keys and
+        /// restart the scopes in inFlight, as before.
+        var progress: [String: ScanProgressRecord]? = nil
+        /// Exact, one-shot retries never enter the widening path compactor.
+        var retries: [String]? = nil
+        var retryInFlight: String? = nil
         var fullRescan: FullRescan? = nil
         /// The request behind a whole-root scan that is running, so an interrupted
         /// scan comes back with the same urgency after a relaunch.
@@ -211,16 +249,24 @@ struct IncrementalIndexState: Codable {
     /// saved traversal. Fold both into the current model: a full request plus paths.
     mutating func migrateInterruptedScans(now: Double = Date().timeIntervalSince1970) {
         for (id,var root) in roots {
-            let wholeRoot=root.pending.contains("") || root.inFlight.contains("")
+            let retained = root.inFlight.filter {
+                $0 != root.priorityInFlight && IndexRelativePath.validated($0)
+                    && (root.progress?[$0] != nil || root.retryInFlight == $0)
+            }
+            let replay = root.inFlight.filter { !retained.contains($0) }
+            let wholeRoot=root.pending.contains("") || replay.contains("")
             let running=root.runningFull
-            root.pending=IndexRelativePath.compacting((root.pending + root.inFlight).filter { !$0.isEmpty })
+            root.pending=(root.pending + replay).filter { !$0.isEmpty }
             let priority=IndexRelativePath.coalescing([root.priorityInFlight].compactMap{$0} + (root.priority ?? []))
                 .filter { !$0.isEmpty }
             root.priority=priority.isEmpty ? nil : priority
             root.priorityInFlight=nil
-            root.inFlight=[]
+            root.inFlight=retained
+            root.progress=root.progress?.filter { retained.contains($0.key) }
+            if let retry=root.retryInFlight, !retained.contains(retry) { root.retryInFlight=nil }
+            root.retries=root.retries?.filter { !$0.isEmpty && IndexRelativePath.validated($0) }
             root.scan=nil
-            root.runningFull=nil
+            if !retained.contains("") { root.runningFull=nil }
             roots[id]=root
             if wholeRoot {
                 requestFull(rootID:id,immediate:running?.immediate ?? false,reason:running?.reason ?? "继续上次未完成的整盘扫描",now:now)

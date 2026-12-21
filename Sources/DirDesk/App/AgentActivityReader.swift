@@ -6,6 +6,8 @@ struct AgentReading: Equatable, Sendable {
   let binding: AgentBinding?
   let metadata: URL
   let location: String?
+  let sessionName: String?
+  let projectDirectory: URL?
   let status: AgentSnapshot
   let deliveries: [Delivery]
 }
@@ -29,8 +31,10 @@ struct AgentSources: Sendable {
 struct AgentActivityReader: Sendable {
   typealias ID = AgentSessionViewModel.ID
   private var catalogs = [AgentBinding.Source: [DesktopSessionCatalog.Entry]]()
+  private var names = [AgentBinding.Source: [UUID: String]]()
   private var indexedFolders = AgentProjectIndex.Folders()
   private var projectIndex: AgentProjectIndex?
+  private var matcher = AgentProjectLinks.Matcher(.init())
   private var cursors = [UUID: CodexActivityReader]()
   private(set) var readings = [AgentReading]()
   private(set) var deliveryReads = 0
@@ -39,8 +43,9 @@ struct AgentActivityReader: Sendable {
   mutating func refresh(
     sources: AgentSources, bindings: [AgentBinding], manual: [Delivery],
     changes: Set<ActivityWatch.Change>, folders: AgentProjectIndex.Folders = [:],
-    retained: [AgentBinding] = [], excluded: Set<ID> = []
+    retained: [AgentBinding] = [], excluded: Set<ID> = [], links: AgentProjectLinks = .init()
   ) {
+    if links != matcher.rules { matcher = AgentProjectLinks.Matcher(links) }
     if folders != indexedFolders {
       indexedFolders = folders
       projectIndex = AgentProjectIndex(folders, home: sources.home)
@@ -54,8 +59,20 @@ struct AgentActivityReader: Sendable {
     bytesRead = 0
     deliveryReads = 0
     for source in AgentBinding.Source.allCases where changes.contains(.catalog(source)) {
-      catalogs[source] = DesktopSessionCatalog.read(
+      let entries = DesktopSessionCatalog.read(
         source, home: sources.home, codexHome: sources.codex, recent: true)
+      catalogs[source] = entries
+      var missing = Set((bindings + retained).compactMap { $0.source == source ? $0.session : nil })
+      var titles = [UUID: String]()
+      for entry in entries {
+        missing.remove(entry.session)
+        titles[entry.session] = entry.sessionName
+      }
+      if !missing.isEmpty {
+        titles.merge(DesktopSessionCatalog.names(for: missing, source: source,
+          database: sources.database(source))) { first, _ in first }
+      }
+      names[source] = titles
     }
     func read(
       _ id: ID, binding explicit: AgentBinding?, file: URL, workspace: URL?,
@@ -112,6 +129,8 @@ struct AgentActivityReader: Sendable {
       results.append(
         AgentReading(
           id: id, binding: binding, metadata: file, location: workspace?.lastPathComponent,
+          sessionName: names[id.source]?[id.session],
+          projectDirectory: excluded.contains(id) ? nil : matcher.directory(for: id, task: binding?.root),
           status: status, deliveries: deliveries))
     }
     for binding in bindings {

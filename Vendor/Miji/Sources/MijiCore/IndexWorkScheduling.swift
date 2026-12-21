@@ -11,4 +11,5 @@ struct IndexWorkScheduling {
     var metadataSeconds: TimeInterval = 0.05
     var metadataItems = 300
     var continuationDelay: TimeInterval = 0.2
+    var checkpointInterval: TimeInterval = 60
 }

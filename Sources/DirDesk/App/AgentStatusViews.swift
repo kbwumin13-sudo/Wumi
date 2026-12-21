@@ -8,24 +8,65 @@ struct AgentPulseDot: View {
   let color: Color
   var size: CGFloat = 6.5
   var animated: Bool = true
-  @State private var pulsing = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     ZStack {
       if animated && !reduceMotion {
-        Circle()
-          .fill(color.opacity(pulsing ? 0.0 : 0.48))
-          .frame(width: size, height: size)
-          .scaleEffect(pulsing ? 2.25 : 1.0)
-          .animation(.easeOut(duration: 1.55).repeatForever(autoreverses: false), value: pulsing)
-          .onAppear { pulsing = true }
+        AgentPulseHalo(color: color, diameter: size)
+          .frame(width: size * 2.25, height: size * 2.25)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
       }
       Circle()
         .fill(color)
         .frame(width: size, height: size)
     }
     .frame(width: size, height: size)
+  }
+}
+
+/// Animate the halo in the compositor without re-laying out the workspace
+/// hosting view on every frame of a long-running session.
+private struct AgentPulseHalo: NSViewRepresentable {
+  let color: Color
+  let diameter: CGFloat
+
+  final class HaloView: NSView {
+    let halo = CALayer()
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+
+  func makeNSView(context: Context) -> HaloView {
+    let view = HaloView(frame: .zero)
+    view.wantsLayer = true
+    view.layer?.addSublayer(view.halo)
+    let scale = CABasicAnimation(keyPath: "transform.scale")
+    scale.fromValue = 1.0
+    scale.toValue = 2.25
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = 0.48
+    fade.toValue = 0
+    let pulse = CAAnimationGroup()
+    pulse.duration = 1.55
+    scale.duration = pulse.duration
+    fade.duration = pulse.duration
+    pulse.animations = [scale, fade]
+    pulse.repeatCount = .infinity
+    pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    view.halo.add(pulse, forKey: "pulse")
+    return view
+  }
+
+  func updateNSView(_ view: HaloView, context: Context) {
+    let center = diameter * 2.25 / 2
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    view.halo.position = CGPoint(x: center, y: center)
+    view.halo.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+    view.halo.cornerRadius = diameter / 2
+    view.halo.backgroundColor = NSColor(color).cgColor
+    CATransaction.commit()
   }
 }
 
@@ -247,10 +288,12 @@ struct AgentTransitionToast: View {
             Text("·")
               .font(.system(size: 10))
               .foregroundStyle(.tertiary)
-            Text(banner.title)
+            Text(verbatim: banner.title)
               .font(.system(size: 11, weight: .medium))
               .foregroundStyle(.primary)
               .lineLimit(1)
+              .truncationMode(.middle)
+              .help(banner.title)
           }
           if let detail = banner.detail, !detail.isEmpty {
             Text(detail)
@@ -403,7 +446,7 @@ struct AgentSessionCard<DeliveryContent: View>: View {
           .onHover { hoveringJump = $0 }
           .animation(WumiMotion.micro, value: hoveringJump)
           .help(
-            title + " · " + String(session.id.session.uuidString.suffix(8)) + " · "
+            title + " · " + session.sessionLabel + " · "
               + (session.canDeepLink ? "回到 Codex 会话" : "打开 Antigravity"))
 
           AgentStateBadge(state: state, confidence: session.confidence)
@@ -437,7 +480,29 @@ struct AgentSessionCard<DeliveryContent: View>: View {
         }
         .padding(.horizontal, 2)
 
-        // Row 2: Contextual Live Activity / Waiting Prompt / Failure Callout / Completion Summary
+        Button {
+          center.openSession(session.id)
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "bubble.left")
+              .font(.system(size: 9.5)).foregroundStyle(.tertiary)
+            Text(verbatim: session.sessionName ?? "未命名会话")
+              .font(.system(size: 11.5, weight: .medium))
+              .lineLimit(1).truncationMode(.middle)
+            if let code = session.discriminator {
+              Text(verbatim: "#" + code)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary).fixedSize()
+            }
+          }
+          .foregroundStyle(.secondary)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .accessibilityLabel(session.sessionLabel)
+        .help(session.fullTitle + " · " + String(session.id.session.uuidString.suffix(8)))
+
         contextDetailBlock(dark: dark)
 
         // Row 3: Deliveries (only for bound sessions or when deliveries exist)
@@ -629,19 +694,8 @@ struct AgentSessionCard<DeliveryContent: View>: View {
       }
 
     case .running:
-      if let detail = session.detailText, !detail.isEmpty {
-        HStack(spacing: 5) {
-          Image(systemName: "terminal")
-            .font(.system(size: 9.5))
-            .foregroundStyle(.tertiary)
-          Text(detail)
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        .padding(.horizontal, 8)
-      }
+      // The session name occupies the former generic running-detail row.
+      EmptyView()
 
     case .completed:
       HStack(spacing: 6) {
@@ -684,8 +738,22 @@ struct AgentSessionCard<DeliveryContent: View>: View {
     Menu {
       Button("打开 \(session.provider.rawValue)") { center.open(session.id.source) }
       Button("复制会话编号") { copy(session.id.session.uuidString.lowercased()) }
-      if let b = session.binding {
+      if let folder = session.projectDirectory {
+        Button("打开项目目录 · " + folder.lastPathComponent) { center.revealProject(session) }
+      } else if let b = session.binding {
         Button(b.project == nil ? "打开任务目录" : "回到 Wumi 项目") { center.revealTask(b) }
+      }
+      if center.ledger.excluded?.contains(session.id) != true {
+        Divider()
+        let pinned = center.projectLinks.rules.sessions[session.id]
+        Button(pinned == nil ? "关联项目…" : "更改关联项目…") {
+          center.projectLinks.choose(.session(session.id), start: session.projectDirectory ?? session.binding?.root)
+        }
+        if pinned != nil {
+          Button("恢复自动识别") { center.projectLinks.set(.session(session.id), directory: nil) }
+        }
+      }
+      if let b = session.binding {
         if center.ledger.bindings.contains(where: { $0.id == b.id }) {
           Menu("归属项目") {
             Button("未归类") { center.assign(b, project: nil) }
@@ -767,7 +835,7 @@ struct AgentSessionCard<DeliveryContent: View>: View {
   }
 }
 
-// MARK: - 8. Quiet History Disclosure (Keeps 396×596 Panel Focused)
+// MARK: - 8. Quiet History Disclosure
 
 struct AgentHistoryDisclosure<Content: View>: View {
   let count: Int

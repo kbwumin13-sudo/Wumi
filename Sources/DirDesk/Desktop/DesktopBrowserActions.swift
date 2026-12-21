@@ -26,7 +26,7 @@ final class DesktopBrowserActions: NSObject, BrowserActionHandler {
         activate(pane: pane)
         let menu = NSMenu()
         menu.addItem(ClosureMenuItem(L("Open in Wumi")) { [weak self] in self?.open(items, in: pane, newTab: false) })
-        menu.addItem(ClosureMenuItem(L("Open with Default Application")) { for item in items { NSWorkspace.shared.open(item.url) } })
+        menu.addItem(ClosureMenuItem(L("Open with Default Application")) { for item in items { NSWorkspace.shared.open(item.url, configuration: .init(), completionHandler: nil) } })
         menu.addItem(ClosureMenuItem(L("Super Preview")) { [weak self] in if let item = items.first { self?.coordinator?.preview(item) } })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(L("Copy")) { [weak self] in self?.copy(items, cut: false) })

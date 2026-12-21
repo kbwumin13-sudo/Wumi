@@ -53,6 +53,8 @@ public struct FileChangeEvent: Sendable {
         flags & UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged) != 0
     }
     var historyDone: Bool { flags & UInt32(kFSEventStreamEventFlagHistoryDone) != 0 }
+    var dropped: Bool { flags & UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped) != 0 }
+    var rootChanged: Bool { flags & UInt32(kFSEventStreamEventFlagRootChanged) != 0 }
     var mustScanSubDirs: Bool { flags & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 }
     var isExactFile: Bool {
         flags & UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemIsSymlink) != 0
@@ -94,13 +96,18 @@ public final class FileWatcher {
     public convenience init(paths: [String], ignoredPaths: [String] = [], changed: @escaping ([String]) -> Void) {
         self.init(paths:paths,ignoredPaths:ignoredPaths,since:UInt64(kFSEventStreamEventIdSinceNow),events:{ changed($0.map(\.path)) })
     }
-    public init(paths: [String], ignoredPaths: [String] = [], since: UInt64, events: @escaping ([FileChangeEvent]) -> Void) {
+    public convenience init(paths: [String], ignoredPaths: [String] = [], since: UInt64, events: @escaping ([FileChangeEvent]) -> Void) {
+        self.init(paths: paths, ignoredPaths: ignoredPaths, since: since, region: nil, events: events)
+    }
+    init(paths: [String], ignoredPaths: [String], since: UInt64, region: IndexWatchRegion?,
+         events: @escaping ([FileChangeEvent]) -> Void) {
         guard !paths.isEmpty else { return }
         let filter = IndexPathFilter(ignoredPaths: ignoredPaths)
         let processing = processing
         let box = Context { changes in
             processing.async {
-                let relevant = changes.filter { $0.requiresFullScan || $0.historyDone || !filter.ignores($0.path) }
+                let batch = region?.coalesced(changes) ?? changes
+                let relevant = batch.filter { $0.requiresFullScan || $0.historyDone || !filter.ignores($0.path) }
                 if !relevant.isEmpty { events(relevant) }
             }
         }
@@ -113,7 +120,17 @@ public final class FileWatcher {
             let changes=(0..<min(count,changedPaths.count)).map { FileChangeEvent(path:changedPaths[$0],flags:flags[$0],id:ids[$0]) }
             Unmanaged<Context>.fromOpaque(context).takeUnretainedValue().changed(changes)
         }, &context, paths as CFArray, since, Self.deliveryLatency, FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagUseCFTypes))
-        if let stream { FSEventStreamSetDispatchQueue(stream,queue); isWatching=FSEventStreamStart(stream) }
+        if let stream {
+            if let region, !region.exclusions.isEmpty,
+               !FSEventStreamSetExclusionPaths(stream, region.exclusions as CFArray) {
+                FSEventStreamInvalidate(stream)
+                FSEventStreamRelease(stream)
+                self.stream = nil
+                return
+            }
+            FSEventStreamSetDispatchQueue(stream,queue)
+            isWatching=FSEventStreamStart(stream)
+        }
     }
-    deinit { if let stream { FSEventStreamStop(stream); FSEventStreamInvalidate(stream); FSEventStreamRelease(stream) } }
+    deinit { if let stream { if isWatching { FSEventStreamStop(stream) }; FSEventStreamInvalidate(stream); FSEventStreamRelease(stream) } }
 }

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "${0:A:h}/.."
 
 CONFIG="${1:-release}"
-VERSION="${DIRDESK_VERSION:-1.4.0}"
+VERSION="${DIRDESK_VERSION:-1.5.0}"
 BUILD_NUMBER="${DIRDESK_BUILD:-$(date +%Y%m%d%H%M)}"
 
 build_flags=()

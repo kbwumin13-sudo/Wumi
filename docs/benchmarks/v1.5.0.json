@@ -1,0 +1,105 @@
+{
+  "development": {
+    "previewMaxGapMs": {
+      "markdown3500": [
+        3636.96,
+        35.86
+      ],
+      "table3500": [
+        1729.7,
+        63.1
+      ]
+    },
+    "checkpointMs": {
+      "before": [
+        306.0357,
+        306.2524,
+        304.3565,
+        1145.4696,
+        558.0085
+      ],
+      "after": [
+        60.3569,
+        60.6982,
+        57.9161,
+        163.5396,
+        103.697
+      ]
+    },
+    "appEventReplay": {
+      "events": 3237,
+      "batches": 103,
+      "pendingBundlesWhilePaused": 1,
+      "fullRequested": false
+    },
+    "effectivePathSetCounts": [
+      3362,
+      421,
+      3120
+    ]
+  },
+  "release": {
+    "environment": {
+      "appBuild": "202612220205",
+      "appVersion": "1.5.0",
+      "hardwareModel": "Mac17,3",
+      "operatingSystem": "版本27.3（版号26C62）",
+      "physicalMemoryBytes": 17179869184,
+      "processorCount": 10
+    },
+    "window5000": [
+      {
+        "phase": "small_browse",
+        "maxMainActorDelayMs": 71.48
+      },
+      {
+        "phase": "large_load",
+        "maxMainActorDelayMs": 40.44
+      },
+      {
+        "phase": "repeated_sort",
+        "maxMainActorDelayMs": 53.62
+      },
+      {
+        "phase": "application_grouping",
+        "maxMainActorDelayMs": 67.83
+      },
+      {
+        "phase": "rapid_switch",
+        "maxMainActorDelayMs": 62.64
+      },
+      {
+        "phase": "restore_tabs",
+        "maxMainActorDelayMs": 145.3
+      }
+    ],
+    "panelPoints": {
+      "initial": [
+        396.0,
+        626.0
+      ],
+      "lastHistory": [
+        396.0,
+        737.0
+      ],
+      "allHistory": [
+        779.0,
+        649.0
+      ],
+      "chart": [
+        779.0,
+        690.0
+      ],
+      "chartClosed": [
+        779.0,
+        649.0
+      ]
+    },
+    "productionObservationSeconds": {
+      "initial": 0.028,
+      "created": 3.057,
+      "renamed": 0.759,
+      "removed": 0.506
+    }
+  }
+}

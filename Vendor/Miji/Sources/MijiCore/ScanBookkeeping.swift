@@ -26,6 +26,18 @@ public final class FileIDSet {
         let word = Int(id >> 6)
         return word < words.count && words[word] & (UInt64(1) << UInt64(id & 63)) != 0
     }
+
+    var bitmap: Data { words.withUnsafeBytes { Data($0) } }
+
+    func restore(bitmap: Data, expectedCount: Int) -> Bool {
+        guard bitmap.count.isMultiple(of: MemoryLayout<UInt64>.stride) else { return false }
+        var restored = [UInt64](repeating: 0, count: bitmap.count / MemoryLayout<UInt64>.stride)
+        _ = restored.withUnsafeMutableBytes { bitmap.copyBytes(to: $0) }
+        guard restored.reduce(0, { $0 + $1.nonzeroBitCount }) == expectedCount else { return false }
+        words = restored
+        count = expectedCount
+        return true
+    }
 }
 
 /// Exact paths and whole subtrees that a scan must leave to another pass.
@@ -33,6 +45,7 @@ struct ScanPathProtection {
     private var paths: Set<Substring> = []
     var isEmpty: Bool { paths.isEmpty }
     var protectsRoot: Bool { paths.contains("") }
+    var savedPaths: [String] { paths.map(String.init) }
 
     mutating func insert(_ path: String) {
         paths.insert(path[...])

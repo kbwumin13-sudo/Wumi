@@ -20,8 +20,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   private var pinned = false
   private var dragging = false
   private let center = ActivityCenter.shared
-  private static let panelWidth: CGFloat = 396
-  private static let panelHeight: CGFloat = 596
+  private var contentGeneration = 0
+  private var desiredSize = CGSize.zero
+  private var panelAnchor = CGRect.zero
+  private var panelArea = CGRect.zero
+  private var panelLimit = CGSize.zero
 
   private var burstUntil: Date?
   private var burstEnd: Task<Void, Never>?
@@ -124,7 +127,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     else { return }
     if panel == nil {
       let p = NSPanel(
-        contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight),
+        contentRect: NSRect(x: 0, y: 0, width: ActivityPanelLayout.columnWidth, height: 1),
         styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
       p.level = .popUpMenu
       p.hidesOnDeactivate = false
@@ -138,9 +141,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       springAnimator = WumiWindowSpringAnimator(window: p)
     }
     guard let panel else { return }
-    if !panel.isVisible {
-      panel.contentView = NSHostingView(rootView: ActivityView().onHover { [weak self] in self?.hover($0) })
-    }
     let visibleNow = panel.isVisible && !panel.ignoresMouseEvents && panel.alphaValue > 0.05
     if pin && pinned && visibleNow {
       hide()
@@ -148,16 +148,28 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
     pinned = pin
     panelGeneration &+= 1
-    let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
-    let size = panel.frame.size
-    let clampedX = max(
-      screen.visibleFrame.minX + 8,
-      min(anchor.midX - size.width / 2, screen.visibleFrame.maxX - size.width - 8))
-    let targetOrigin = NSPoint(x: clampedX, y: anchor.minY - 6 - size.height)
-    let targetFrame = NSRect(origin: targetOrigin, size: size)
+    panelAnchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+    panelArea = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+    let limit = CGSize(width: floor(panelArea.width),
+      height: floor(min(panelAnchor.minY - 6, panelArea.maxY) - panelArea.minY))
+    if !panel.isVisible || panel.ignoresMouseEvents || limit != panelLimit {
+      contentGeneration &+= 1
+      let generation = contentGeneration
+      panelLimit = limit
+      let view = ActivityView(maximumSize: limit, sizeChanged: { [weak self] size in
+        DispatchQueue.main.async {
+          guard let self, self.contentGeneration == generation else { return }
+          self.resizePanel(to: size)
+        }
+      }).onHover { [weak self] in self?.hover($0) }
+      let (host, initialSize) = ActivityPanelLayout.host(view)
+      desiredSize = fittedSize(initialSize)
+      panel.contentView = host
+    }
+    let targetFrame = panelFrame(for: desiredSize)
     let startFrame = visibleNow
       ? nil
-      : NSRect(x: targetOrigin.x, y: targetOrigin.y + 8, width: size.width, height: size.height)
+      : targetFrame.offsetBy(dx: 0, dy: 8)
 
     panel.ignoresMouseEvents = false
     if !visibleNow {
@@ -183,12 +195,34 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     UsageDashboard.shared.appear()
   }
 
+  private func fittedSize(_ natural: CGSize) -> CGSize {
+    let scale = min(1, panelLimit.width / max(1, natural.width), panelLimit.height / max(1, natural.height))
+    return CGSize(width: min(panelLimit.width, ceil(natural.width * scale)),
+      height: min(panelLimit.height, ceil(natural.height * scale)))
+  }
+
+  private func panelFrame(for size: CGSize) -> CGRect {
+    let x = max(panelArea.minX, min(panelAnchor.midX - size.width / 2, panelArea.maxX - size.width))
+    return CGRect(x: x, y: min(panelAnchor.minY - 6, panelArea.maxY) - size.height,
+      width: size.width, height: size.height)
+  }
+
+  private func resizePanel(to natural: CGSize) {
+    guard let panel, panel.isVisible, !panel.ignoresMouseEvents else { return }
+    let size = fittedSize(natural)
+    guard size != desiredSize else { return }
+    desiredSize = size
+    springAnimator?.animate(to: panelFrame(for: size), alpha: 1, alphaDuration: 0.12,
+      response: 0.22, dampingRatio: 1)
+  }
+
   func hide() {
     pending?.cancel()
     pinned = false
     removeOutsideClickMonitor()
     removeKeyDownMonitor()
     UsageDashboard.shared.disappear()
+    contentGeneration &+= 1
     guard let panel, panel.isVisible, !panel.ignoresMouseEvents else { return }
     panelGeneration &+= 1
     let generation = panelGeneration

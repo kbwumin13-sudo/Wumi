@@ -8,6 +8,7 @@
     static func checkAgentStatus(_ root: URL, check: (String, Bool) -> Void) async throws {
       let fm = FileManager.default
       let home = root.appendingPathComponent("agents")
+      let projects = home.appendingPathComponent("projects", isDirectory: true)
       let sources = AgentSources(home: home, codex: home.appendingPathComponent("codex"))
       let logs = sources.codex.appendingPathComponent("sessions")
       try fm.createDirectory(at: logs, withIntermediateDirectories: true)
@@ -39,32 +40,33 @@
       try sql(
         .codex,
         """
-        CREATE TABLE threads(id TEXT,updated_at INTEGER,rollout_path TEXT,cwd TEXT,originator TEXT,archived INTEGER,attached_thread_parent_id TEXT);
+        CREATE TABLE threads(id TEXT,updated_at INTEGER,rollout_path TEXT,cwd TEXT,originator TEXT,archived INTEGER,attached_thread_parent_id TEXT,name TEXT);
         """)
       let project = UUID()
       var bindings = [AgentBinding]()
-      for (name, events) in rows {
+      let names = ["编译与打包", "校对文档", "核对文件清单", "准备交付包", "归档旧版本", "归档旧版本", "  "]
+      for (index, (name, events)) in rows.enumerated() {
         let id = UUID()
         let log = logs.appendingPathComponent(id.uuidString + ".jsonl")
         try events.write(to: log, atomically: true, encoding: .utf8)
-        let dir = home.appendingPathComponent(name)
+        let dir = projects.appendingPathComponent(index == 0 ? "整理素材/build" : name + "/src", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         bindings.append(
           .init(source: .codex, session: id, project: project, root: dir, metadata: log))
         try sql(
           .codex,
           """
-          INSERT INTO threads VALUES ('\(id.uuidString)',strftime('%s','now'),'\(log.path.replacingOccurrences(of: "'", with: "''"))','\(dir.path.replacingOccurrences(of: "'", with: "''"))','Codex Desktop',0,NULL)
+          INSERT INTO threads VALUES ('\(id.uuidString)',strftime('%s','now'),'\(log.path.replacingOccurrences(of: "'", with: "''"))','\(dir.path.replacingOccurrences(of: "'", with: "''"))','Codex Desktop',0,NULL,'\(names[index])')
           """)
       }
-      let gravityRoot = home.appendingPathComponent("外部/整理素材", isDirectory: true)
+      let gravityRoot = projects.appendingPathComponent("外部/整理素材", isDirectory: true)
       try fm.createDirectory(at: gravityRoot, withIntermediateDirectories: true)
       let gravityID = UUID()
       try sql(
         .gravity,
         """
-        CREATE TABLE conversation_summaries(conversation_id TEXT,source TEXT,status TEXT,last_modified_time TEXT,killed INTEGER,nesting_depth INTEGER,workspace_uris TEXT);
-        INSERT INTO conversation_summaries VALUES ('\(gravityID.uuidString)','','CASCADE_RUN_STATUS_IDLE',datetime('now'),0,0,'["\(gravityRoot.absoluteString)"]');
+        CREATE TABLE conversation_summaries(conversation_id TEXT,source TEXT,status TEXT,last_modified_time TEXT,killed INTEGER,nesting_depth INTEGER,workspace_uris TEXT,title TEXT);
+        INSERT INTO conversation_summaries VALUES ('\(gravityID.uuidString)','','CASCADE_RUN_STATUS_IDLE',datetime('now'),0,0,'["\(gravityRoot.absoluteString)"]','渲染封面');
         """)
       let file = bindings[3].root.appendingPathComponent("构建报告.txt")
       try Data("sample".utf8).write(to: file)
@@ -85,6 +87,8 @@
         codexProject: [task.root, bindings[3].root],
         gravityProject: [gravityRoot.deletingLastPathComponent()],
       ]
+      check("add automatic parent from project controls",
+        agent.projectLinks.set(.parent, directory: projects))
       agent.updateProjects(folders)
       agent.enabled = true
       agent.restart()
@@ -113,10 +117,33 @@
           && initial.byID[otherID]?.binding?.project == gravityProject
           && initial.byID[otherID]?.binding?.root.path == gravityRoot.resolvingSymlinksInPath().path
       )
+      check("project cards distinguish nested directories independently of workspace names",
+        initial.byID[taskID]?.title == "整理素材" && initial.byID[otherID]?.title == "外部"
+          && initial.byID[taskID]?.projectDirectory?.path == task.root.deletingLastPathComponent().path
+          && initial.byID[taskID]?.binding?.root == task.root)
       check(
         "legacy assignment wins and empty automatic sessions create no ledger entries",
         initial.projects[project]?.sessions.first?.binding?.id == bindings[3].id
           && agent.ledger.bindings.count == 1 && agent.ledger.automatic == nil)
+      let child = projects.appendingPathComponent("整理素材/src")
+      let links = agent.projectLinks
+      check("single project can override a parent inside a project",
+        links.set(.folder, directory: child) && links.set(.folder, directory: child)
+          && links.rules.folders.count == 1)
+      try await wait { agent.work.presentation.byID[taskID]?.title == "src" }
+      let override = projects.appendingPathComponent("文档校对")
+      check("manual pin accepted", links.set(.session(taskID), directory: override))
+      try await wait { agent.work.presentation.byID[taskID]?.title == "文档校对" }
+      let reopened = ActivityCenter(file: home.appendingPathComponent("activity.json"), sources: sources)
+      check("session pin persists without moving workspace, changing task root or affecting another provider",
+        reopened.projectLinks.rules == links.rules
+          && agent.work.presentation.byID[taskID]?.binding == automatic
+          && agent.work.presentation.byID[otherID]?.title == "外部")
+      links.set(.session(taskID), directory: nil)
+      try await wait { agent.work.presentation.byID[taskID]?.title == "src" }
+      links.set(.folder, directory: nil, replacing: links.rules.folders.first)
+      try await wait { agent.work.presentation.byID[taskID]?.title == "整理素材" }
+      check("automatic fallback restores without repeating activity", agent.work.banner == nil)
       var ambiguous = folders
       ambiguous[duplicate] = [task.root]
       agent.updateProjects(ambiguous)
@@ -126,12 +153,28 @@
         agent.work.presentation.byID[taskID]?.binding?.id == automatic.id)
       agent.updateProjects(folders)
       try await wait { agent.work.projects[codexProject]?.sessions.first?.id == taskID }
+      let firstID = AgentSessionViewModel.ID(source: .codex, session: bindings[0].session)
+      let parallel = initial.sessions.filter { $0.title == "整理素材" && $0.state == .running }
+      check("parallel Codex names stay distinct inside one project",
+        Set(parallel.map(\.sessionLabel)) == ["编译与打包", "核对文件清单"]
+          && initial.byID[otherID]?.sessionName == "渲染封面")
+      let same = initial.sessions.filter { $0.sessionName == "归档旧版本" }
+      check("duplicate names and missing titles use stable identifiers",
+        same.count == 2 && Set(same.map(\.sessionLabel)).count == 2
+          && initial.sessions.contains { $0.sessionName == nil && $0.discriminator != nil })
+      try sql(.codex, "UPDATE threads SET name='检查编译日志' WHERE id='\(bindings[0].session.uuidString)'")
+      try sql(.gravity, "UPDATE conversation_summaries SET title='绘制封面'")
+      try await wait { agent.work.presentation.byID[firstID]?.sessionName == "检查编译日志"
+        && agent.work.presentation.byID[otherID]?.sessionName == "绘制封面" }
+      check("desktop renames update only the intended titles without alerts",
+        agent.work.presentation.byID[taskID]?.sessionName == "核对文件清单" && agent.work.banner == nil)
       let log = try FileHandle(forWritingTo: bindings[0].metadata)
       try log.seekToEnd()
       let failure = event("task_failed", 1, #","error":{"message":"构建失败 · exit code 1"}"#)
       try log.write(contentsOf: Data(failure.utf8))
       try log.close()
       try await wait { agent.work.banner?.kind == .failed }
+      check("transition names the project and exact session", agent.work.banner?.title == "整理素材 · 检查编译日志")
       let model = agent.work.presentation
       check(
         "all eight states, priority and folded history",
@@ -202,29 +245,41 @@
       usage.reports = [
         UsageReport(.codex, scope: "fixture"), UsageReport(.gravity, scope: "fixture"),
       ]
-      func render(_ dark: Bool) async throws {
-        let view = NSHostingView(
-          rootView: ActivityView(center: agent, usage: usage)
+      let single = ActivityPanelLayout.plan(heights: [96, 241, 264], limit: CGSize(width: 1400, height: 800))
+      let wide = ActivityPanelLayout.plan(heights: [96, 450, 362], limit: CGSize(width: 1400, height: 800))
+      check("status panel grows vertically beyond the former cutoff",
+        single.size == CGSize(width: 396, height: 673))
+      check("overflow puts whole providers side by side, without a page or scroll view",
+        wide.size.width == 779 && wide.size.height <= 800 && wide.positions[2].x > 0)
+      let short = CGSize(width: 760, height: 488)
+      let huge = ActivityPanelLayout.plan(heights: [293, 832, 230], limit: short)
+      check("extreme display fits all blocks", huge.size.height * huge.scale(in: short) <= short.height + 0.01
+        && huge.size.width * huge.scale(in: short) <= short.width + 0.01)
+      func render(_ dark: Bool, limit: CGSize = CGSize(width: 1400, height: 1050), name: String = "activity") async throws {
+        let (view, fitted) = ActivityPanelLayout.host(
+          ActivityView(maximumSize: limit, center: agent, usage: usage)
             .environment(\.colorScheme, dark ? .dark : .light)
             .background(dark ? Color(white: 0.13) : Color(white: 0.94)))
         let panel = NSPanel(
-          contentRect: NSRect(x: 0, y: 0, width: 396, height: 596),
+          contentRect: NSRect(x: 0, y: 0, width: 396, height: 1),
           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        guard fitted.width > 0, fitted.height > 0 else { throw Failure("empty fitted size \(fitted)") }
         panel.contentView = view
+        panel.setContentSize(fitted)
         view.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(200))
         let rect = view.bounds
         guard let bmp = view.bitmapImageRepForCachingDisplay(in: rect) else {
-          throw Failure("no bitmap")
+          throw Failure("no bitmap at \(rect), fitted \(fitted)")
         }
         view.cacheDisplay(in: rect, to: bmp)
         let png = bmp.representation(using: .png, properties: [:])
         try png?.write(
-          to: root.appendingPathComponent(dark ? "activity-dark.png" : "activity-light.png"))
-        check(
-          "native activity panel 396x596 \(dark ? "dark" : "light")",
-          png != nil && rect.size == NSSize(width: 396, height: 596))
+          to: root.appendingPathComponent(name + (dark ? "-dark.png" : "-light.png")))
+        check("native \(name) panel \(Int(rect.width)) x \(Int(rect.height))",
+          png != nil && rect.width >= 396 && rect.height > 250 && rect.height <= limit.height
+            && (name == "wide" ? rect.width == 779 : rect.width == 396))
       }
       try await render(false)
       guard let failed = model.sessions.first,
@@ -288,6 +343,26 @@
         "deadline demotes completed and running without a new file event",
         !expired.contains { $0.state == .running || $0.state == .completed }
           && timeline.arrivals.isEmpty)
+      let secondGravity = UUID()
+      try sql(.gravity, """
+        UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_RUNNING',title='配色调整';
+        INSERT INTO conversation_summaries VALUES ('\(secondGravity.uuidString)','','CASCADE_RUN_STATUS_RUNNING',datetime('now'),0,0,'["\(gravityRoot.absoluteString)"]','封面校对');
+        """)
+      try await wait { agent.work.presentation.providers[.gravity]?.active.count == 2 }
+      let parallelGravity = agent.work.presentation.providers[.gravity]?.active ?? []
+      check("two Antigravity tasks under one project show their own names",
+        Set(parallelGravity.map(\.title)) == ["外部"]
+          && Set(parallelGravity.map(\.sessionLabel)) == ["配色调整", "封面校对"])
+      try await render(true, limit: CGSize(width: 1300, height: 545), name: "wide")
+      try sql(.gravity, "UPDATE conversation_summaries SET title='封面校对'")
+      try await wait { agent.work.presentation.providers[.gravity]?.active.allSatisfy { $0.discriminator != nil } == true }
+      check("same-name Antigravity cards remain distinguishable",
+        Set((agent.work.presentation.providers[.gravity]?.active ?? []).map(\.sessionLabel)).count == 2)
+      try sql(.gravity, "UPDATE conversation_summaries SET title=NULL WHERE conversation_id='\(secondGravity.uuidString)'")
+      let noName = AgentSessionViewModel.ID(source: .gravity, session: secondGravity)
+      try await wait { agent.work.presentation.byID[noName]?.sessionName == nil && agent.work.presentation.byID[noName]?.discriminator != nil }
+      check("unnamed Antigravity fallback only applies to the unnamed thread",
+        agent.work.presentation.byID[otherID]?.sessionLabel == "封面校对")
       let outputs = task.root.appendingPathComponent("outputs")
       try fm.createDirectory(at: outputs, withIntermediateDirectories: true)
       let report = outputs.appendingPathComponent("report.txt")
@@ -318,6 +393,7 @@
       try await wait { agent.review(newFile) == "已验收" }
       agent.setAssociation(taskID, enabled: false)
       try await wait { agent.work.presentation.byID[taskID]?.binding == nil }
+      check("opt-out does not reattach project directory", agent.work.presentation.byID[taskID]?.projectDirectory == nil)
       check(
         "opting out preserves status and review",
         agent.work.presentation.byID[taskID]?.state == .running && agent.review(newFile) == "已验收")

@@ -37,6 +37,7 @@ final class ActivityCenter: ObservableObject {
     var banner: AgentTransitionBanner?
   }
   let work = Work()
+  let projectLinks: AgentProjectLinkStore
   private var timeline = AgentWorkTimeline()
   private var reader = AgentActivityReader()
   private var lastSessions = [AgentSessionViewModel]()
@@ -69,6 +70,10 @@ final class ActivityCenter: ObservableObject {
   ) {
     self.file = file
     self.sources = sources
+    projectLinks = AgentProjectLinkStore(
+      file: file.deletingLastPathComponent().appendingPathComponent("AgentProjects-v1.json"),
+      home: sources.home)
+    projectLinks.changed = { [weak self] in self?.enqueue([.projects]) }
     if FileManager.default.fileExists(atPath: file.path) {
       do {
         let value = try JSONDecoder().decode(Ledger.self, from: Data(contentsOf: file))
@@ -160,6 +165,7 @@ final class ActivityCenter: ObservableObject {
     let retained = ledger.automatic ?? []
     let excluded = ledger.excluded ?? []
     let folders = folders
+    let links = projectLinks.rules
     let manual = ledger.manual ?? []
     let sources = sources
     queued.removeAll()
@@ -169,7 +175,7 @@ final class ActivityCenter: ObservableObject {
         var next = prior
         next.refresh(
           sources: sources, bindings: bindings, manual: manual, changes: batch, folders: folders,
-          retained: retained, excluded: excluded)
+          retained: retained, excluded: excluded, links: links)
         return next
       }.value
       loading = false
@@ -226,7 +232,7 @@ final class ActivityCenter: ObservableObject {
       let kind: AgentTransitionBanner.Kind =
         first.state == .failed ? .failed : first.state == .waiting ? .waiting : .completed
       work.banner = AgentTransitionBanner(
-        sessionID: first.id, kind: kind, title: first.title, detail: first.detailText)
+        sessionID: first.id, kind: kind, title: first.fullTitle, detail: first.detailText)
       toastExpiry?.cancel()
       toastExpiry = Task { [weak self] in
         try? await Task.sleep(for: .seconds(8))
@@ -238,6 +244,8 @@ final class ActivityCenter: ObservableObject {
         != (banner.kind == .failed ? .failed : banner.kind == .waiting ? .waiting : .completed)
       {
         work.banner = nil
+      } else if let updated = model.byID[banner.sessionID], updated.fullTitle != banner.title {
+        work.banner?.title = updated.fullTitle
       }
     }
     if self === ActivityCenter.shared {
@@ -377,6 +385,41 @@ final class ActivityCenter: ObservableObject {
       }
     }
   }
+  /// Project navigation must not replace a pane in a saved dynamic workspace.
+  func revealProject(_ session: AgentSessionViewModel) {
+    guard enabled, let folder = session.projectDirectory, let delegate,
+      work.presentation.byID[session.id]?.projectDirectory == folder else { return }
+    var directory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &directory),
+      directory.boolValue, FileManager.default.isReadableFile(atPath: folder.path),
+      folder.resolvingSymlinksInPath().path == folder.path
+    else {
+      message = "项目目录当前不可用"
+      return
+    }
+    let controller: WorkspaceController
+    if let active = delegate.activeController, Self.openProjectDirectory(folder, in: active) {
+      controller = active
+    } else {
+      controller = delegate.newWindow(directory: folder)
+    }
+    StatusItemController.shared.hide()
+    activateApp()
+    controller.window?.makeKeyAndOrderFront(nil)
+  }
+
+  static func openProjectDirectory(_ folder: URL, in controller: WorkspaceController) -> Bool {
+    let model = controller.model
+    for tab in model.tabs where tab.namedWorkspaceID == nil {
+      if let pane = tab.panes.first(where: { $0.currentDirectory?.standardizedFileURL.path == folder.path }) {
+        model.selectTab(tab.id)
+        controller.activate(pane: pane)
+        return true
+      }
+    }
+    return model.newTab(directory: folder) != nil
+  }
+
   func revealTask(_ binding: AgentBinding) {
     guard binding.root.isFileURL, FileManager.default.isReadableFile(atPath: binding.root.path)
     else {
@@ -519,9 +562,9 @@ struct FileActivitySection: View {
           Spacer()
           Menu {
             ForEach(center.work.presentation.bindings, id: \.id) { b in
-              Button(
-                b.source.rawValue + " · " + (b.alias ?? String(b.session.uuidString.suffix(6)))
-              ) {
+              let id = AgentSessionViewModel.ID(source: b.source, session: b.session)
+              let name = center.work.presentation.byID[id]?.fullTitle ?? String(b.session.uuidString.suffix(8))
+              Button(b.source.rawValue + " · " + name) {
                 center.attach(url, to: b)
               }
             }
@@ -574,6 +617,9 @@ struct FileActivitySection: View {
                     .foregroundStyle(.primary)
                   AgentStateBadge(state: row.state, confidence: row.confidence)
                 }
+                Text(verbatim: row.sessionLabel)
+                  .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                  .truncationMode(.middle).help(row.fullTitle)
                 DeliveryActions(center: center, item: d, binding: binding)
               }
               .padding(.horizontal, 8)

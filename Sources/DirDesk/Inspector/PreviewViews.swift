@@ -310,7 +310,13 @@ struct PDFPreview: View {
                 .background(Theme.chrome)
             }
         }
-        .task(id: url) { document = PDFDocument(url: url) }
+        .task(id: url) {
+            let url = url
+            let opened = await Task.detached(priority: .userInitiated) { PDFDocument(url: url) }.value
+            guard !Task.isCancelled else { return }
+            page = 1
+            document = opened
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("Inspector.PDF.Preview")
     }
@@ -323,18 +329,40 @@ private struct PDFKitView: NSViewRepresentable {
     @Binding var page: Int
     @Binding var zoom: PDFZoomRequest
 
+    final class Coordinator {
+        var observer: NSObjectProtocol?
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> PDFView {
         let view = PDFView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.backgroundColor = .clear
         view.pageShadowsEnabled = false
-        NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                if let current = view.currentPage, let index = view.document?.index(for: current) { page = index + 1 }
+        let binding = $page
+        context.coordinator.observer = NotificationCenter.default.addObserver(
+            forName: .PDFViewPageChanged, object: view, queue: .main
+        ) { [weak view] _ in
+            // Assigning PDFView.document can notify synchronously during a SwiftUI update.
+            DispatchQueue.main.async { [weak view] in
+                guard let view, let current = view.currentPage,
+                      let index = view.document?.index(for: current), index != NSNotFound,
+                      binding.wrappedValue != index + 1 else { return }
+                binding.wrappedValue = index + 1
             }
         }
         return view
+    }
+
+    static func dismantleNSView(_ view: PDFView, coordinator: Coordinator) {
+        if let observer = coordinator.observer { NotificationCenter.default.removeObserver(observer) }
+        coordinator.observer = nil
+        view.document = nil
     }
 
     func updateNSView(_ view: PDFView, context: Context) {
@@ -357,6 +385,7 @@ private struct PDFThumbnailStrip: View {
     let document: PDFDocument
     @Binding var page: Int
     var vertical = false
+    @State private var renderer = PDFThumbnailRenderer()
 
     var body: some View {
         GeometryReader { geometry in
@@ -387,7 +416,7 @@ private struct PDFThumbnailStrip: View {
         ForEach(0..<min(document.pageCount, 300), id: \.self) { index in
             let current = index + 1 == page
             VStack(spacing: 2) {
-                PDFPageThumb(document: document, index: index)
+                PDFPageThumb(renderer: renderer, url: document.documentURL, index: index)
                     .frame(width: vertical ? 38 : 18, height: vertical ? 52 : 24)
                     .frame(width: vertical ? 60 : 36, height: vertical ? 64 : 32)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(current ? 0.23 : 0)))
@@ -404,8 +433,24 @@ private struct PDFThumbnailStrip: View {
     }
 }
 
+/// Only this actor touches the thumbnail document. PDFView owns a different
+/// instance on the main thread. Cancelled tiles never start another decode.
+private actor PDFThumbnailRenderer {
+    private var document: PDFDocument?
+
+    func thumbnail(url: URL, index: Int) -> NSImage? {
+        guard !Task.isCancelled else { return nil }
+        return autoreleasepool {
+            if document?.documentURL != url { document = PDFDocument(url: url) }
+            guard !Task.isCancelled else { return nil }
+            return document?.page(at: index)?.thumbnail(of: NSSize(width: 76, height: 104), for: .mediaBox)
+        }
+    }
+}
+
 private struct PDFPageThumb: View {
-    let document: PDFDocument
+    let renderer: PDFThumbnailRenderer
+    let url: URL?
     let index: Int
     @State private var image: NSImage?
 
@@ -413,8 +458,12 @@ private struct PDFPageThumb: View {
         Group {
             if let image { Image(nsImage: image).resizable().scaledToFit() } else { Color.white.opacity(0.1) }
         }
-        .task(id: index) {
-            image = document.page(at: index)?.thumbnail(of: NSSize(width: 76, height: 104), for: .mediaBox)
+        .task(id: url) {
+            image = nil
+            guard let url, !Task.isCancelled else { return }
+            let result = await renderer.thumbnail(url: url, index: index)
+            guard !Task.isCancelled else { return }
+            image = result
         }
     }
 }
@@ -637,7 +686,7 @@ struct MarkdownFilePreview: View {
     /// Rendered straight on the inspector (no card), 24 pt in, blocks 16 pt apart, as in the original.
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in MarkdownBlockView(block: block) }
             }
             .padding(24)
@@ -645,7 +694,9 @@ struct MarkdownFilePreview: View {
         }
         .task(id: url) {
             let url = url
-            blocks = await Task.detached { MarkdownBlockParser.parse(TextPreviewDecoder.decode(url: url)?.text ?? "") }.value
+            let parsed = await Task.detached { MarkdownBlockParser.parse(TextPreviewDecoder.decode(url: url)?.text ?? "") }.value
+            guard !Task.isCancelled else { return }
+            blocks = parsed
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("Inspector.Markdown.Preview")
@@ -665,9 +716,9 @@ struct MarkdownBlockView: View {
         case .paragraph(let text):
             inline(text).font(.system(size: 14))
         case .unorderedList(let items):
-            list(items.map { _ in "•" }, items)
+            list(items, ordered: false)
         case .orderedList(let items):
-            list(items.indices.map { "\($0 + 1)." }, items)
+            list(items, ordered: true)
         case .quote(let text):
             HStack(alignment: .top, spacing: 10.5) {
                 Rectangle().fill(Color.accentColor.opacity(0.65)).frame(width: 3)
@@ -700,11 +751,11 @@ struct MarkdownBlockView: View {
 
     static func headingSize(_ level: Int) -> CGFloat { [28, 22, 18, 16, 14, 13][min(max(level, 1), 6) - 1] }
 
-    private func list(_ markers: [String], _ items: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func list(_ items: [String], ordered: Bool) -> some View {
+        LazyVStack(alignment: .leading, spacing: 6) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Text(markers[index]).foregroundStyle(.secondary).monospacedDigit()
+                    Text(ordered ? "\(index + 1)." : "•").foregroundStyle(.secondary).monospacedDigit()
                         .frame(width: 13, alignment: .trailing)
                     inline(item)
                 }
@@ -725,6 +776,14 @@ private struct MarkdownTableView: View {
     let header: [String]
     let rows: [[String]]
     private let columnWidth: CGFloat = 185.5
+    // The horizontal scroll view lays out its entire content, even inside
+    // LazyVStack. Preserve the full scroll extent with fixed-height spacers.
+    private let rowHeight: CGFloat = 31.5
+    @State private var visibleRows = 0..<48
+
+    private var displayedRows: Range<Int> {
+        rows.count <= 80 ? rows.indices : visibleRows.clamped(to: rows.indices)
+    }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -733,9 +792,22 @@ private struct MarkdownTableView: View {
                     .frame(height: 31)
                     .background(Color.accentColor.opacity(0.08))
                 Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1)
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, cells in
-                    row(cells, bold: false).frame(height: 31.5)
+                let range = displayedRows
+                Color.clear.frame(height: CGFloat(range.lowerBound) * rowHeight)
+                ForEach(range, id: \.self) { i in
+                    row(rows[i], bold: false).frame(height: rowHeight)
                 }
+                Color.clear.frame(height: CGFloat(rows.count - range.upperBound) * rowHeight)
+            }
+            .frame(width: columnWidth * CGFloat(header.count))
+            .onGeometryChange(for: Range<Int>.self) { geometry in
+                guard rows.count > 80 else { return rows.indices }
+                guard let viewport = geometry.bounds(of: .scrollView(axis: .vertical)) else { return 0..<48 }
+                let first = max(0, Int((viewport.minY - 32) / rowHeight) - 12)
+                let end = max(first, Int((viewport.maxY - 32) / rowHeight) + 13)
+                return (first..<end).clamped(to: rows.indices)
+            } action: { range in
+                visibleRows = range
             }
             .overlay(alignment: .leading) {
                 HStack(spacing: 0) {
@@ -843,10 +915,16 @@ struct ArchiveTreePreview: View {
                 return
             }
             let url = item.url
-            let result = await Task.detached { Result { try ArchiveService.index(of: url) } }.value
+            let result = await Task.detached {
+                Result {
+                    let index = try ArchiveService.index(of: url)
+                    return (index, ArchiveTreeNode.build(index.entries))
+                }
+            }.value
+            guard !Task.isCancelled else { return }
             switch result {
-            case .success(let value):
-                nodes = ArchiveTreeNode.build(value.entries)
+            case .success(let (value, tree)):
+                nodes = tree
                 index = value
             case .failure(let error): message = WorkspaceController.archiveMessage(error)
             }
@@ -1104,6 +1182,7 @@ struct FolderTreePreview: View {
     var onSelectFile: ((URL) -> Void)? = nil
     var onOpenLocation: ((URL) -> Void)? = nil
     @State private var root: [FolderNode] = []
+    @State private var children: [String: [FolderNode]] = [:]
     @State private var expanded: Set<String> = []
     @State private var loaded = false
     @State private var isRepository = false
@@ -1152,7 +1231,12 @@ struct FolderTreePreview: View {
         .task(id: url) {
             let url = url
             expanded = []
-            root = await Task.detached { FolderNode.children(of: url, depth: 0) }.value
+            loaded = false
+            children = [:]
+            root = []
+            let nodes = await Task.detached { FolderNode.children(of: url) }.value
+            guard !Task.isCancelled else { return }
+            root = nodes
             loaded = true
         }
         .task(id: "\(url.path)|\(repositoryRevision)") {
@@ -1173,7 +1257,7 @@ struct FolderTreePreview: View {
         func walk(_ nodes: [FolderNode], depth: Int) {
             for node in nodes {
                 result.append((node, depth))
-                if node.isFolder, expanded.contains(node.id), let children = node.children { walk(children, depth: depth + 1) }
+                if node.isFolder, expanded.contains(node.id), let nested = children[node.id] { walk(nested, depth: depth + 1) }
             }
         }
         walk(root, depth: 0)
@@ -1208,6 +1292,12 @@ struct FolderTreePreview: View {
         .help(node.isFolder ? L("Click folders to expand, files to preview. Double-click to open the location.")
                             : L("Click to preview. Double-click or press Return to open."))
         .accessibilityAddTraits(.isButton)
+        .task(id: expanded.contains(node.id)) {
+            guard depth < 2, node.isFolder, expanded.contains(node.id), children[node.id] == nil else { return }
+            let nested = await Task.detached { FolderNode.children(of: node.url) }.value
+            guard !Task.isCancelled, expanded.contains(node.id) else { return }
+            children[node.id] = nested
+        }
         .accessibilityIdentifier("Inspector.Folder.Child.\(node.url.lastPathComponent)")
         .accessibilityAction { if node.isFolder { openLocation(node.url) } else { onSelectFile?(node.url) } }
         .accessibilityAction(named: L("Open Location")) { openLocation(node.url) }
@@ -1223,17 +1313,18 @@ struct FolderTreePreview: View {
 struct FolderNode: Identifiable, Sendable {
     let url: URL
     var isFolder: Bool
-    var children: [FolderNode]?
     var id: String { url.path }
 
     /// Folders first, then files, each in natural order (as the original's mini tree lists them).
-    static func children(of url: URL, depth: Int) -> [FolderNode] {
+    static func children(of url: URL) -> [FolderNode] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isHiddenKey]
-        let urls = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
-        let nodes = urls.prefix(200).map { child -> FolderNode in
+        guard let urls = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants, .skipsPackageDescendants]) else { return [] }
+        var nodes: [FolderNode] = []
+        while nodes.count < 200, let child = urls.nextObject() as? URL {
             let values = try? child.resourceValues(forKeys: Set(keys))
             let isFolder = values?.isDirectory == true && values?.isPackage != true
-            return FolderNode(url: child, isFolder: isFolder, children: isFolder && depth < 2 ? children(of: child, depth: depth + 1) : nil)
+            nodes.append(FolderNode(url: child, isFolder: isFolder))
         }
         return nodes.sorted { a, b in
             if a.isFolder != b.isFolder { return a.isFolder }

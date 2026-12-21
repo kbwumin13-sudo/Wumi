@@ -66,8 +66,8 @@ struct ScanVolumePolicy {
     }
 }
 
-/// The stack stores directories, not every file. A restart repeats only the
-/// current directory; completed directories retain their committed generation.
+/// A restart can reopen the unfinished directory. Completed subtrees have
+/// already been removed from this stack.
 struct FileScanCheckpoint: Codable {
     var rootPath: String
     var scope: String
@@ -89,6 +89,41 @@ struct FileScanCheckpoint: Codable {
     }
 }
 
+/// Packed together so a broken or partial checkpoint cannot supply a cursor
+/// without the ID bitmap that makes pruning safe. No file bodies are saved.
+struct ScanProgressRecord: Codable {
+    var packed: Data
+    // An exact scan can finish after this snapshot but before the next one.
+    // Journal its protection atomically with the event cursor and claims.
+    var laterScopes: Set<String> = []
+}
+
+private struct TraversalSnapshot: Codable {
+    struct Identity: Codable, Equatable {
+        let device: Int32
+        let inode: UInt64
+
+        init(_ path: String) throws {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+            device = info.st_dev
+            inode = info.st_ino
+        }
+    }
+    let version: Int
+    let database: Identity
+    let root: Identity
+    let rootID: String
+    let volume: String?
+    let ignored: [String]
+    let traversal: FileScanCheckpoint
+    let currentNames: [String]
+    let seen: Data
+    let seenCount: Int
+    let protected: [String]
+    let pruneAfter: String?
+}
+
 public final class FileScanner {
     private let database: SearchDatabase
     private let ignoredPaths: [String]
@@ -107,16 +142,22 @@ public final class FileScanner {
     }
 }
 
-/// One traversal. The live directory enumerator survives typing, pause and sleep
-/// within a process; an interrupted scan restarts from its scope after a relaunch,
-/// because pruning relies on the IDs this session saw.
+/// The enumerator survives pauses within a process. Across launches restore
+/// only a complete, validated traversal and its associated pruning state.
 final class FileScanSession {
     private let database: SearchDatabase
     private let pathFilter: IndexPathFilter
+    private let ignoredPaths: [String]
     private var root: IndexedRoot
     private let base: URL
     private let volumePolicy: ScanVolumePolicy
     private var enumerator: FileManager.DirectoryEnumerator?
+    // DirectoryEnumerator has no stable seek position. Remember only the
+    // unfinished directory's visited entries and match their exact UTF-8 names
+    // on reopen. New siblings are visited even if enumeration order changes.
+    private var currentNames: [String] = []
+    private var resumedNames = Set<Data>()
+    private var restoredDirectories = Set<String>()
     private var queuedDirectories: Set<String>
     private var batch: [FileRecord] = []
     private let keys: Set<URLResourceKey> = [.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey,.isUbiquitousItemKey,.ubiquitousItemDownloadingStatusKey,.isPackageKey,.volumeUUIDStringKey,.creationDateKey]
@@ -137,14 +178,64 @@ final class FileScanSession {
 
     init(database: SearchDatabase, ignoredPaths: [String], root: IndexedRoot, scope: String, options: ScanOptions) {
         self.database=database; self.pathFilter=IndexPathFilter(ignoredPaths:ignoredPaths)
+        self.ignoredPaths=ignoredPaths
         self.root=root; self.base=URL(fileURLWithPath:root.path); self.volumePolicy=ScanVolumePolicy(root:root)
         self.checkpoint=FileScanCheckpoint(rootPath:root.path,scope:scope,options:options,generation:Int64(Date().timeIntervalSince1970*1_000_000))
         // A whole root sees most rows; a subtree scan stays small.
         self.seen=FileIDSet(largestID:scope.isEmpty ? ((try? database.largestFileID()) ?? 0) : 0)
         queuedDirectories=Set(self.checkpoint.directories)
     }
+    func snapshot() throws -> ScanProgressRecord? {
+        // A failed flush must never move the persisted frontier past its rows.
+        guard checkpoint.started, !finished, batch.isEmpty, rootAvailable else { return nil }
+        let payload = try TraversalSnapshot(version: 1, database: .init(database.url.path),
+            root: .init(root.path), rootID: root.id, volume: root.volumeUUID, ignored: ignoredPaths.sorted(),
+            traversal: checkpoint, currentNames: checkpoint.currentDirectory == nil ? [] : currentNames,
+            seen: seen.bitmap, seenCount: seen.count,
+            protected: protection.savedPaths, pruneAfter: pruneAfter)
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try ScanProgressRecord(packed: ContentCodec.pack(encoder.encode(payload)))
+    }
+
+    func restore(_ record: ScanProgressRecord) -> Bool {
+        guard !checkpoint.started,
+              let raw = try? ContentCodec.unpack(record.packed),
+              let saved = try? PropertyListDecoder().decode(TraversalSnapshot.self, from: raw),
+              saved.version == 1, saved.database == (try? TraversalSnapshot.Identity(database.url.path)),
+              saved.root == (try? TraversalSnapshot.Identity(root.path)),
+              saved.rootID == root.id, saved.volume == root.volumeUUID, saved.ignored == ignoredPaths.sorted(),
+              saved.traversal.started, saved.traversal.count >= saved.seenCount,
+              saved.traversal.matches(root: root, scope: checkpoint.scope, options: checkpoint.options)
+        else { return false }
+        let scope = checkpoint.scope
+        func valid(_ path: String) -> Bool {
+            IndexRelativePath.validated(path) && IndexRelativePath.contains(scope, path)
+        }
+        if let after = saved.pruneAfter {
+            guard saved.traversal.currentDirectory == nil, saved.traversal.directories.isEmpty,
+                  valid(after) else { return false }
+        }
+        guard saved.traversal.currentDirectory != nil || saved.currentNames.isEmpty,
+              saved.protected.allSatisfy(valid), record.laterScopes.allSatisfy(valid),
+              seen.restore(bitmap: saved.seen, expectedCount: saved.seenCount) else { return false }
+        checkpoint = saved.traversal
+        queuedDirectories = Set(checkpoint.directories)
+        restoredDirectories = queuedDirectories
+        if let current = checkpoint.currentDirectory { restoredDirectories.insert(current) }
+        currentNames = saved.currentNames
+        resumedNames = Set(currentNames.map { Data($0.utf8) })
+        for path in saved.protected { protection.insert(path) }
+        for path in record.laterScopes { protection.insert(path) }
+        pruneAfter = saved.pruneAfter
+        return true
+    }
     func matches(root: IndexedRoot, scope: String, options: ScanOptions) -> Bool {
-        checkpoint.matches(root:root,scope:IndexRelativePath.packageScope(scope),options:options)
+        // Validate the stack on restore and each path on insertion, never on
+        // every slice or priority event.
+        checkpoint.rootPath == root.path && checkpoint.options == options
+            && checkpoint.scope == IndexRelativePath.packageScope(scope)
+            && checkpoint.generation > 0 && IndexRelativePath.validated(checkpoint.scope)
     }
     func preserveReconciledScope(_ scope: String) {
         guard !scope.isEmpty, IndexRelativePath.validated(scope) else { return }
@@ -174,7 +265,7 @@ final class FileScanSession {
     }
     /// Return whether to queue the directory, without traversing packages,
     /// symlinks or physical aliases of the logical boot-volume tree.
-    private func visit(_ url: URL) throws -> Bool {
+    private func visit(_ url: URL, name: String? = nil) throws -> Bool {
         // Foundation exposes virtual aliases such as /.nofollow/ with no
         // valid relative path. Ignore them as the original traversal did;
         // treating one as a read failure would preserve/requeue the whole root.
@@ -187,7 +278,7 @@ final class FileScanSession {
         let content=kind == .image || kind == .document || kind == .code
         let available=v.isUbiquitousItem != true || v.ubiquitousItemDownloadingStatus == .current || v.ubiquitousItemDownloadingStatus == .downloaded
         let signature=try FileSignature.read(canonical:url)
-        batch.append(FileRecord(rootID:root.id,relativePath:relative,name:url.lastPathComponent,fileExtension:url.pathExtension.lowercased(),kind:kind,size:signature.size,modified:signature.modified,inode:signature.inode,contentState:content ? (available ? "pending" : "deferred") : "skipped",contentError:available ? nil : "文件尚未下载到本机",created:v.creationDate?.timeIntervalSince1970,isDirectory:v.isDirectory,isPackage:v.isPackage))
+        batch.append(FileRecord(rootID:root.id,relativePath:relative,name:name ?? url.lastPathComponent,fileExtension:url.pathExtension.lowercased(),kind:kind,size:signature.size,modified:signature.modified,inode:signature.inode,contentState:content ? (available ? "pending" : "deferred") : "skipped",contentError:available ? nil : "文件尚未下载到本机",created:v.creationDate?.timeIntervalSince1970,isDirectory:v.isDirectory,isPackage:v.isPackage))
         checkpoint.count += 1
         return v.isDirectory == true && v.isPackage != true
     }
@@ -223,12 +314,21 @@ final class FileScanSession {
         }
         while !cancelled() && !shouldYield() && visitedLastAdvance < maximumItems {
             if checkpoint.currentDirectory == nil {
+                currentNames.removeAll(keepingCapacity: true)
+                resumedNames.removeAll()
                 checkpoint.currentDirectory=checkpoint.directories.popLast()
                 if let path=checkpoint.currentDirectory {queuedDirectories.remove(path)}
             }
             guard let directory=checkpoint.currentDirectory else {break}
             try autoreleasepool {
                 if enumerator == nil {
+                    // A concurrent local reconciliation owns this subtree,
+                    // including any saved work reopened after a relaunch.
+                    // The parent still visits the directory entry itself.
+                    if !directory.isEmpty, !protection.protectsRoot, protection.contains(directory) {
+                        checkpoint.currentDirectory = nil
+                        return
+                    }
                     let url=directory.isEmpty ? base : base.appendingPathComponent(directory)
                     // Do not follow a directory that became a symlink while we
                     // were suspended. A missing directory is reconciled at end.
@@ -238,14 +338,26 @@ final class FileScanSession {
                         checkpoint.currentDirectory=nil;return
                     }
                     guard (info.st_mode & S_IFMT) == S_IFDIR else {checkpoint.currentDirectory=nil;return}
+                    // An ancestor of a queued directory may have been replaced
+                    // by a symlink during downtime. Never follow it or prune
+                    // existing rows based on an ambiguous traversal.
+                    if restoredDirectories.remove(directory) != nil,
+                       url.resolvingSymlinksInPath().path != url.path {
+                        protection.insert(directory)
+                        checkpoint.currentDirectory = nil
+                        return
+                    }
                     var options: FileManager.DirectoryEnumerationOptions = [.skipsSubdirectoryDescendants,.skipsPackageDescendants]
                     if !checkpoint.options.includeHidden {options.insert(.skipsHiddenFiles)}
                     enumerator=FileManager.default.enumerator(at:url,includingPropertiesForKeys:Array(keys),options:options,errorHandler:{[weak self] url,error in self?.recordFailure(url,error);return true})
                     if enumerator == nil {recordFailure(url,CocoaError(.fileReadNoPermission));checkpoint.currentDirectory=nil;return}
                 }
                 guard let url=enumerator?.nextObject() as? URL else {enumerator=nil;checkpoint.currentDirectory=nil;return}
+                let name = url.lastPathComponent
+                if !resumedNames.isEmpty, resumedNames.remove(Data(name.utf8)) != nil { return }
+                currentNames.append(name)
                 visitedLastAdvance += 1
-                do {if try visit(url) {queue(url)}} catch {recordFailure(url,error)}
+                do {if try visit(url, name: name) {queue(url)}} catch {recordFailure(url,error)}
                 if batch.count >= 300 {try flush(progress)}
             }
         }

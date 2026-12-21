@@ -765,7 +765,8 @@ private struct AgentTasks: View {
   }
 
   private func card(_ session: AgentSessionViewModel) -> some View {
-    let name = library.workspaces.first { $0.id == session.binding?.project }?.name
+    let name = session.projectDirectory == nil
+      ? library.workspaces.first { $0.id == session.binding?.project }?.name : nil
     return AgentSessionCard(session: session, title: name ?? session.title, center: center) {
       if let binding = session.binding {
         if session.deliveries.isEmpty {
@@ -999,6 +1000,8 @@ private struct AgentSection: View {
 }
 
 struct ActivityView: View {
+  var maximumSize = CGSize(width: 1200, height: 900)
+  var sizeChanged: (CGSize) -> Void = { _ in }
   @ObservedObject var center = ActivityCenter.shared
   @ObservedObject var usage = UsageDashboard.shared
   @State private var show3DChart = false
@@ -1021,7 +1024,7 @@ struct ActivityView: View {
     let work = center.work.presentation
     let isRefreshing = usage.loading || usage.agyBusy
 
-    VStack(alignment: .leading, spacing: 0) {
+    ActivityPanelLayout(limit: maximumSize) {
       // MARK: Clean Top Header (No timestamp clutter)
       HStack(spacing: 8) {
         HStack(spacing: 7) {
@@ -1049,7 +1052,17 @@ struct ActivityView: View {
             WumiInteractiveButtonStyle(cornerRadius: 13, hoverOpacity: 0.09, pressOpacity: 0.16, pressScale: 0.93))
           .help("刷新用量与任务状态")
 
+          Button { center.projectLinks.showManager() } label: {
+            CircleMenuIcon(symbol: "folder.badge.plus", size: 26, fontSize: 13)
+          }
+          .buttonStyle(.plain)
+          .help("管理项目关联 · 添加项目或父目录")
+          .accessibilityLabel("管理项目关联")
+          .accessibilityIdentifier("AgentProjects.Manage")
+
           Menu {
+            Button("管理项目关联…") { center.projectLinks.showManager() }
+            Divider()
             Text("自动读取用量与额度")
             ForEach(LocalAgentMeters.additional, id: \.self) { p in
               Button((usage.active.contains(p) ? "✓  " : "    ") + p.rawValue) { usage.toggle(p) }
@@ -1084,176 +1097,161 @@ struct ActivityView: View {
       .padding(.top, 11)
       .padding(.bottom, 7)
 
-      // MARK: Hero Summary Card + Syrtis 3D Daily Token Bar Chart Dropdown
-      VStack(alignment: .leading, spacing: 7) {
-        Button {
-          WumiMotion.withPreferredAnimation(WumiMotion.snappy, reduceMotion: reduceMotion) {
-            show3DChart.toggle()
-          }
-        } label: {
-          HStack(spacing: 12) {
-            metric("今日 Tokens", daily.isEmpty ? "—" : tokens.formatted())
-            Rectangle()
-              .fill(Theme.hairline(dark: dark))
-              .frame(width: 0.75, height: 30)
-            metric("API 估值", hasCost ? priceText(cost) : "—")
-            VStack(spacing: 2) {
-              Image(systemName: "cube.fill")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(
-                  show3DChart || hoveringHero
-                    ? Color.accentColor
-                    : Color(nsColor: .tertiaryLabelColor)
-                )
-              Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(
-                  show3DChart || hoveringHero
-                    ? Color.accentColor
-                    : Color(nsColor: .tertiaryLabelColor)
-                )
-                .rotationEffect(.degrees(show3DChart ? 180 : 0))
-            }
-            .frame(width: 24, height: 28)
-            .background(
-              RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(
-                  show3DChart
-                    ? Color.accentColor.opacity(dark ? 0.16 : 0.12)
-                    : Color.primary.opacity(hoveringHero ? (dark ? 0.08 : 0.06) : 0)
-                )
-            )
-          }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("点击展开 Syrtis 风格每日 3D Token 统计图")
-
-        tokenCompositionBar(
-          direct: directInput,
-          cached: cache,
-          output: output,
-          total: tokens,
-          dark: dark
-        )
-
-        HStack(spacing: 0) {
-          legendItem(
-            "输入", color: Color(nsColor: .systemTeal),
-            value: daily.isEmpty ? "—" : compactUsage(directInput))
-          Spacer(minLength: 6)
-          legendItem(
-            "缓存", color: Color(red: 0.48, green: 0.47, blue: 0.95),
-            value: daily.isEmpty ? "—" : compactUsage(cache))
-          Spacer(minLength: 6)
-          legendItem("输出", color: amber, value: daily.isEmpty ? "—" : compactUsage(output))
-        }
-
-        if show3DChart {
-          TokenChart3DView(points: usage.dailyHistory)
-            .padding(.top, 2)
-            .transition(.opacity.combined(with: .move(edge: .top)))
-        }
-      }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 9)
-      .background(
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-          .fill(
-            dark
-              ? Color.white.opacity(hoveringHero ? 0.075 : 0.055)
-              : Color.white.opacity(hoveringHero ? 0.74 : 0.62)
-          )
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-          .strokeBorder(
-            dark
-              ? Color.white.opacity(hoveringHero || show3DChart ? 0.15 : 0.09)
-              : Color.black.opacity(hoveringHero || show3DChart ? 0.11 : 0.07),
-            lineWidth: 0.6
-          )
-      )
-      .animation(WumiMotion.micro, value: hoveringHero)
-      .onHover { hoveringHero = $0 }
-      .padding(.horizontal, 13)
-      .padding(.bottom, 5)
-
-      if let banner = center.work.banner {
-        AgentTransitionToast(banner: banner, onJump: { center.openSession(banner.sessionID) },
-          onDismiss: { center.work.banner = nil })
-          .id(banner.id)
-          .padding(.horizontal, 13)
-          .padding(.bottom, 6)
-          .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-      }
-      if !center.message.isEmpty {
-        HStack(spacing: 6) {
-          Image(systemName: "info.circle.fill")
-            .font(.system(size: 11))
-            .foregroundStyle(amber)
-          Text(center.message)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(amber)
-            .lineLimit(2)
-          Spacer(minLength: 2)
+      VStack(alignment: .leading, spacing: 0) {
+        // MARK: Hero Summary Card + Syrtis 3D Daily Token Bar Chart Dropdown
+        VStack(alignment: .leading, spacing: 7) {
           Button {
-            WumiMotion.withPreferredAnimation(WumiMotion.quick, reduceMotion: reduceMotion) {
-              center.message = ""
+            WumiMotion.withPreferredAnimation(WumiMotion.snappy, reduceMotion: reduceMotion) {
+              show3DChart.toggle()
             }
           } label: {
-            Image(systemName: "xmark")
-              .font(.system(size: 9.5, weight: .semibold))
-              .foregroundStyle(amber.opacity(0.8))
-              .frame(width: 18, height: 18)
+            HStack(spacing: 12) {
+              metric("今日 Tokens", daily.isEmpty ? "—" : tokens.formatted())
+              Rectangle()
+                .fill(Theme.hairline(dark: dark))
+                .frame(width: 0.75, height: 30)
+              metric("API 估值", hasCost ? priceText(cost) : "—")
+              VStack(spacing: 2) {
+                Image(systemName: "cube.fill")
+                  .font(.system(size: 9.5, weight: .medium))
+                  .foregroundStyle(
+                    show3DChart || hoveringHero
+                      ? Color.accentColor
+                      : Color(nsColor: .tertiaryLabelColor)
+                  )
+                Image(systemName: "chevron.down")
+                  .font(.system(size: 9, weight: .semibold))
+                  .foregroundStyle(
+                    show3DChart || hoveringHero
+                      ? Color.accentColor
+                      : Color(nsColor: .tertiaryLabelColor)
+                  )
+                  .rotationEffect(.degrees(show3DChart ? 180 : 0))
+              }
+              .frame(width: 24, height: 28)
+              .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                  .fill(
+                    show3DChart
+                      ? Color.accentColor.opacity(dark ? 0.16 : 0.12)
+                      : Color.primary.opacity(hoveringHero ? (dark ? 0.08 : 0.06) : 0)
+                  )
+              )
+            }
+            .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-          RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(amber.opacity(dark ? 0.14 : 0.11))
-        )
-        .padding(.horizontal, 14)
-        .padding(.bottom, 6)
-        .transition(.opacity.combined(with: .move(edge: .top)))
-      }
+          .help("点击展开 Syrtis 风格每日 3D Token 统计图")
 
-      // MARK: Scrollable Agent Cards with Soft Edge Fade
-      ScrollView(.vertical, showsIndicators: false) {
-        VStack(alignment: .leading, spacing: 8) {
-          if usage.reports.isEmpty {
-            HStack(spacing: 8) {
-              ProgressView().controlSize(.small)
-              Text("正在读取本机 Agent 记录…")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
-          } else {
-            ForEach(usage.reports, id: \.provider) { report in
-              AgentSection(report: report, group: work.providers[report.provider], center: center)
-            }
+          tokenCompositionBar(
+            direct: directInput,
+            cached: cache,
+            output: output,
+            total: tokens,
+            dark: dark
+          )
+
+          HStack(spacing: 0) {
+            legendItem(
+              "输入", color: Color(nsColor: .systemTeal),
+              value: daily.isEmpty ? "—" : compactUsage(directInput))
+            Spacer(minLength: 6)
+            legendItem(
+              "缓存", color: Color(red: 0.48, green: 0.47, blue: 0.95),
+              value: daily.isEmpty ? "—" : compactUsage(cache))
+            Spacer(minLength: 6)
+            legendItem("输出", color: amber, value: daily.isEmpty ? "—" : compactUsage(output))
+          }
+
+          if show3DChart {
+            TokenChart3DView(points: usage.dailyHistory)
+              .padding(.top, 2)
+              .transition(.opacity.combined(with: .move(edge: .top)))
           }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(
+              dark
+                ? Color.white.opacity(hoveringHero ? 0.075 : 0.055)
+                : Color.white.opacity(hoveringHero ? 0.74 : 0.62)
+            )
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(
+              dark
+                ? Color.white.opacity(hoveringHero || show3DChart ? 0.15 : 0.09)
+                : Color.black.opacity(hoveringHero || show3DChart ? 0.11 : 0.07),
+              lineWidth: 0.6
+            )
+        )
+        .animation(WumiMotion.micro, value: hoveringHero)
+        .onHover { hoveringHero = $0 }
         .padding(.horizontal, 13)
-        .padding(.top, 5)
-        .padding(.bottom, 12)
-      }
-      .mask(
-        VStack(spacing: 0) {
-          LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-            .frame(height: 6)
-          Color.black
-          LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-            .frame(height: 8)
+
+        if let banner = center.work.banner {
+          AgentTransitionToast(banner: banner, onJump: { center.openSession(banner.sessionID) },
+            onDismiss: { center.work.banner = nil })
+            .id(banner.id)
+            .padding(.horizontal, 13)
+            .padding(.top, 6)
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
         }
-      )
+        if !center.message.isEmpty {
+          HStack(spacing: 6) {
+            Image(systemName: "info.circle.fill")
+              .font(.system(size: 11))
+              .foregroundStyle(amber)
+            Text(center.message)
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(amber)
+              .lineLimit(2)
+            Spacer(minLength: 2)
+            Button {
+              WumiMotion.withPreferredAnimation(WumiMotion.quick, reduceMotion: reduceMotion) {
+                center.message = ""
+              }
+            } label: {
+              Image(systemName: "xmark")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(amber.opacity(0.8))
+                .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+              .fill(amber.opacity(dark ? 0.14 : 0.11))
+          )
+          .padding(.horizontal, 14)
+          .padding(.top, 6)
+          .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+      }
+      .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: center.work.banner?.id)
+
+      if usage.reports.isEmpty {
+        HStack(spacing: 8) {
+          ProgressView().controlSize(.small)
+          Text("正在读取本机 Agent 记录…")
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+      } else {
+        ForEach(usage.reports, id: \.provider) { report in
+          AgentSection(report: report, group: work.providers[report.provider], center: center)
+            .padding(.horizontal, 13)
+        }
+      }
     }
-    .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: center.work.banner?.id)
-    .frame(width: 396, height: 596)
+    .modifier(ActivityPanelFit(limit: maximumSize, changed: sizeChanged))
     .font(.system(size: 12))
     .background {
       WumiGlassSurface(
@@ -1276,8 +1274,7 @@ struct ActivityView: View {
         )
         .allowsHitTesting(false)
     )
-    .animation(
-      WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: center.message)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
   private func metric(_ name: String, _ value: String) -> some View {

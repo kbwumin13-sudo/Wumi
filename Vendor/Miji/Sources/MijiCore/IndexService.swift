@@ -76,17 +76,28 @@ public final class IndexService: @unchecked Sendable {
     private var state: IncrementalIndexState
     private let stateURL: URL
     private let watchEvents: Bool
-    private var watchedPaths: [String] = []
+    private let partitionNames: [String]?
+    // Owned by control. Callbacks from a retired layout cannot advance the
+    // replacement streams' cursors.
+    private struct Watches {
+        let token: UUID
+        let regions: [IndexWatchRegion]
+        let streams: [FileWatcher]
+        var needsRestart = false
+    }
+    private var watches: [String: Watches] = [:]
     private var workspaceObservers: [NSObjectProtocol] = []
     private var processObservers: [NSObjectProtocol] = []
     private var paused = false
     private var stopped = false
     private var mutations = 0
     private var preferences = IndexingPreferences()
-    private var watcher: FileWatcher?
     // Only used on work. A suspended session keeps its enumerator within this process.
     private var scanSessions: [String:[String:FileScanSession]] = [:]
     private var localTurn = Set<String>()
+    private var retryTurn = Set<String>()
+    private var backlogOffsets: [String: Int] = [:]
+    private var nextProgressSave: TimeInterval
     private var rootCursor = 0
     private var priorityTurn = true
     // Whether the last progress report said "busy"; a quiet run must still clear it.
@@ -171,15 +182,18 @@ public final class IndexService: @unchecked Sendable {
     init(database: SearchDatabase, ignoredPaths: [String] = [], extractor: @escaping (URL, @escaping () -> Bool) throws -> ExtractedContent,
          watchEvents: Bool = true, stateURL: URL? = nil, fullRescanCooldown: TimeInterval = 30 * 60,
          resources: (() -> IndexResourceState)? = nil, resourceCheckInterval: TimeInterval = 5,
-         scheduling: IndexWorkScheduling = IndexWorkScheduling(), reuseHeavyInputs: Bool = false) {
+         scheduling: IndexWorkScheduling = IndexWorkScheduling(), reuseHeavyInputs: Bool = false,
+         partitionNames: [String]? = nil) {
         self.database = database
         self.scheduling = scheduling
+        self.nextProgressSave = ProcessInfo.processInfo.systemUptime + scheduling.checkpointInterval
         let inboxURL=stateURL ?? database.url.appendingPathExtension("incremental.json")
         self.stateURL=inboxURL
         var state=IncrementalIndexState.read(inboxURL)
         state.migrateInterruptedScans()
         self.state=state
         self.watchEvents=watchEvents
+        self.partitionNames=partitionNames
         self.ignoredPaths = ignoredPaths + [inboxURL.path,inboxURL.appendingPathExtension("tmp").path]
         self.extractor = extractor
         self.extractionReuse = reuseHeavyInputs ? ExtractionReuse() : nil
@@ -231,7 +245,7 @@ public final class IndexService: @unchecked Sendable {
         }
         control.async { [weak self] in
             guard let self else { return }
-            self.timer?.cancel();self.timer=nil;self.watcher=nil;self.debounce?.cancel();self.debounce=nil
+            self.timer?.cancel();self.timer=nil;self.watches.removeAll();self.debounce?.cancel();self.debounce=nil
             for observer in self.workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
             for observer in self.processObservers { NotificationCenter.default.removeObserver(observer) }
             self.workspaceObservers=[];self.processObservers=[]
@@ -245,7 +259,7 @@ public final class IndexService: @unchecked Sendable {
         // before leaving the group, so the second writer barrier joins those too.
         work.sync { contentWake?.cancel();contentWake=nil;contentWakeDeadline=nil }
         extractionJobs.wait()
-        work.sync {}
+        work.sync { saveTraversalProgress() }
         locked {
             persistWork?.cancel();persistWork=nil
             if stateDirty { try? persistState() }
@@ -269,7 +283,9 @@ public final class IndexService: @unchecked Sendable {
                 if !executing {running=false}
             }
         }
-        if !value {wakeWork()}
+        // Resuming input is not a volume change. Pending mount notifications
+        // and explicit refresh requests still set rootsNeedRefresh.
+        if !value {wakeWork(refreshRoots:false)}
     }
     func setSystemSleeping(_ value: Bool) {
         locked {
@@ -362,12 +378,10 @@ public final class IndexService: @unchecked Sendable {
     }
     /// Caller holds the lock. Identical states are not rewritten.
     private func persistState() throws {
-        // Claiming or finishing a path only removes entries. Re-folding
-        // thousands of otherwise unchanged paths on every checkpoint can
-        // keep the writer busy through an entire startup replay.
-        for rootID in unfoldedPendingRoots where (state.roots[rootID]?.pending.count ?? 0) > 512 {
-            foldPending(rootID)
-        }
+        // Persist the complete inbox, including overlaps. A priority file can
+        // checkpoint many times while a directory traversal is suspended.
+        // Fold once before the next ordinary claim (or on crash replay).
+        // enqueue() still enforces pendingCap even if no claims can run.
         announceRequests()
         stateDirty=true
         let data=try state.encoded()
@@ -381,12 +395,75 @@ public final class IndexService: @unchecked Sendable {
     }
     /// Caller holds the lock. Only appending scopes can introduce overlap.
     private func enqueueScopes(_ paths: [String], rootID: String) {
-        state.enqueue(paths,rootID:rootID)
+        // Package updates may span hundreds of callbacks. A waiting package
+        // already covers those changes. Never deduplicate against inFlight:
+        // an edit after the scanner passed the file must be replayable.
+        var bundles = Set<String>()
+        let additions = paths.filter { path in
+            guard path.utf8.count >= 4, path.suffix(4).lowercased() == ".app" else { return true }
+            return bundles.insert(path).inserted && state.roots[rootID]?.pending.contains(path) != true
+        }
+        guard !additions.isEmpty else { return }
+        state.enqueue(additions,rootID:rootID)
         unfoldedPendingRoots.insert(rootID)
     }
     private func foldPending(_ rootID: String) {
         guard unfoldedPendingRoots.remove(rootID) != nil else {return}
         state.foldPending(rootID)
+    }
+
+    // Only the writer queue touches live traversals. Pack the possibly large
+    // bitmap outside the lifecycle lock, then commit it with the event inbox.
+    private func saveTraversalProgress() {
+        var updated = false
+        for (id, sessions) in scanSessions {
+            for (scope, session) in sessions {
+                guard locked({ state.roots[id]?.priorityInFlight != scope }) else { continue }
+                let record: ScanProgressRecord
+                do {
+                    guard let snapshot = try session.snapshot() else { continue }
+                    record = snapshot
+                } catch {
+                    log.error("Could not encode scan progress: \(error.localizedDescription)")
+                    continue
+                }
+                locked {
+                    guard state.roots[id]?.inFlight.contains(scope) == true else { return }
+                    if state.roots[id]?.progress == nil { state.roots[id]?.progress = [:] }
+                    state.roots[id]?.progress?[scope] = record
+                    stateDirty = true
+                    updated = true
+                }
+                log.info("scan checkpoint prepared: whole=\(scope.isEmpty), visited=\(session.checkpoint.count), bytes=\(record.packed.count)")
+            }
+        }
+        if updated {
+            do { try locked { try persistState() } }
+            catch { log.error("Could not persist scan progress: \(error.localizedDescription)") }
+        }
+    }
+
+    /// Restore before dispatching priority work, so even the first exact
+    /// change after relaunch is protected from its parent traversal's prune.
+    private func restoreTraversals(_ roots: [IndexedRoot], preferences prefs: IndexingPreferences) throws {
+        let options = ScanOptions(includeHidden: prefs.includeHidden, excludeDevelopmentCaches: prefs.excludeDevelopmentCaches)
+        for root in roots where root.enabled && root.isOnline {
+            guard let records = locked({ state.roots[root.id]?.progress }) else { continue }
+            for (scope, record) in records where scanSessions[root.id]?[scope] == nil {
+                let session = try FileScanner(database: database, ignoredPaths: ignoredPaths)
+                    .session(root: root, relativePath: scope, options: options)
+                if session.restore(record) {
+                    scanSessions[root.id, default: [:]][scope] = session
+                    log.notice("resumed scan: whole=\(scope.isEmpty), generation=\(session.checkpoint.generation), visited=\(session.checkpoint.count)")
+                } else {
+                    locked {
+                        state.roots[root.id]?.progress?[scope] = nil
+                        persistSoon()
+                    }
+                    log.notice("invalid or incompatible scan progress, restarting scope")
+                }
+            }
+        }
     }
     /// Caller holds the lock. Batch inbox updates and progress through already
     /// durable scopes. An older checkpoint replays pending scans and events.
@@ -444,34 +521,69 @@ public final class IndexService: @unchecked Sendable {
 
     /// Called by the watcher, and exposed internally for deterministic fixtures.
     /// Event IDs are checkpointed only together with their durable dirty scopes.
-    func receiveEvents(_ events: [FileChangeEvent]) {
+    func receiveEvents(_ events: [FileChangeEvent], from region: IndexWatchRegion? = nil) {
         guard !events.isEmpty else { return }
         let ordinary = events.allSatisfy(\.isOrdinaryFileChange)
-        let cached = locked { ordinary && !rootsNeedRefresh ? eventRootPaths : [:] }
-        // Resolve potentially changed aliases outside the scan lock.
-        let rootPaths = cached.isEmpty
-            ? locked { state.roots.mapValues(\.path) }.mapValues(IndexPathFilter.canonicalPath)
-            : cached
+        let rootPaths: [String: String]
+        if let region {
+            rootPaths = [region.rootID: region.rootPath]
+        } else {
+            let cached = locked { ordinary && !rootsNeedRefresh ? eventRootPaths : [:] }
+            rootPaths = cached.isEmpty ? locked { state.roots.mapValues(\.path) }.mapValues(IndexPathFilter.canonicalPath) : cached
+        }
         let filter=IndexPathFilter(ignoredPaths:ignoredPaths)
         let resolved=events.map { event -> (event: FileChangeEvent, path: String, ignored: Bool) in
             let path=IndexPathFilter.canonicalPath(event.path)
             return (event,path,filter.ignores(canonical:path))
         }
+        // Drops invalidate the entire originating stream. Enumerate the
+        // uncovered top level outside the lock and fall back on any ambiguity.
+        func boundaryGap(_ event: FileChangeEvent, _ path: String) -> Bool {
+            event.dropped || event.rootChanged ||
+                (event.mustScanSubDirs && !event.idsWrapped && path == region?.path)
+        }
+        let gap = resolved.first { boundaryGap($0.event, $0.path) }?.event
+        var repairs: [String]?
+        if let region, gap != nil {
+            if region.scope.isEmpty && events.contains(where: { $0.rootChanged }) {
+                repairs = [""]
+            } else {
+                repairs = (try? region.repairScopes(database: database)) ?? [""]
+            }
+        }
         locked {
             guard !stopped else {return}
+            if let region, state.roots[region.rootID]?.path != region.rootPath { return }
             if !ordinary { rootsNeedRefresh=true }
             // FSEvents may coalesce/reorder IDs within one callback. Test
             // against the checkpoint from before this batch, not an ID
             // advanced by another path in the same callback.
-            let cursors=state.roots.mapValues(\.cursor)
+            let cursors: [String: UInt64]
+            if let region, let entry = state.roots[region.rootID] {
+                cursors = [region.rootID: entry.watchCursors?[region.scope] ?? entry.cursor]
+            } else {
+                cursors = state.roots.mapValues(\.cursor)
+            }
+            let latestID=events.lazy.map(\.id).filter { $0 != UInt64.max }.max() ?? 0
             var scopes:[String:[String]]=[:]
             var priority:[String:[String]]=[:]
+            if let region, let repairs, let gap {
+                if repairs.contains("") {
+                    requestFull(region.rootID, immediate: false, reason: gap.recoveryDescription)
+                } else if !repairs.isEmpty {
+                    scopes[region.rootID] = repairs
+                    let gaps = state.roots[region.rootID]?.gapScopes ?? []
+                    state.roots[region.rootID]?.gapScopes = IndexRelativePath.coalescing(gaps + repairs)
+                }
+                log.notice("event recovery: stream=\(region.scope, privacy: .public), flags=\(gap.flags), id=\(gap.id), scopes=\(repairs.count), full=\(repairs.contains(""))")
+            }
             for (event,path,ignored) in resolved {
+                if repairs != nil && boundaryGap(event, path) && !event.idsWrapped { continue }
                 let recovery=event.requiresFullScan
                 var matched=false
-                for (id,checkpoint) in state.roots {
-                    if event.id > 0 && event.id <= (cursors[id] ?? 0) && !recovery { continue }
-                    let rootPath=rootPaths[id] ?? IndexPathFilter.canonicalPath(checkpoint.path)
+                for (id,previous) in cursors {
+                    if event.id > 0 && event.id <= previous && !recovery { continue }
+                    guard let rootPath = rootPaths[id] else { continue }
                     if event.idsWrapped {
                         matched=true
                         requestFull(id,immediate:false,reason:event.recoveryDescription)
@@ -495,12 +607,17 @@ public final class IndexService: @unchecked Sendable {
                         scopes[id,default:[]].append(scope)
                         if event.isExactFile {priority[id,default:[]].append(scope)}
                     }
-                    // RootChanged can carry ID 0; never move a cursor back.
-                    state.roots[id]?.cursor=max(checkpoint.cursor,event.id)
                 }
                 if recovery && !matched {
                     // A recovery event that names no root at all: reconcile every root.
-                    for id in state.roots.keys { requestFull(id,immediate:false,reason:event.recoveryDescription) }
+                    for id in cursors.keys { requestFull(id,immediate:false,reason:event.recoveryDescription) }
+                }
+            }
+            if let region {
+                state.roots[region.rootID]?.advanceCursor(latestID, region: region)
+            } else {
+                for (id,previous) in cursors where latestID > previous {
+                    state.roots[id]?.cursor=latestID
                 }
             }
             for (id,paths) in scopes {enqueueScopes(paths,rootID:id)}
@@ -531,16 +648,63 @@ public final class IndexService: @unchecked Sendable {
     }
     private func updateWatchers(_ roots: [IndexedRoot]) {
         guard watchEvents else { return }
-        let paths=roots.filter { $0.enabled && $0.isOnline }.map(\.path).sorted()
-        let since=locked { state.roots.values.map(\.cursor).min() ?? FSEventsGetCurrentEventId() }
+        let active = roots.filter { $0.enabled && $0.isOnline }
         control.async { [weak self] in
-            guard let self, !self.locked({self.stopped}), self.watchedPaths != paths || (self.watcher == nil && !paths.isEmpty) else { return }
-            self.watchedPaths=paths
-            self.watcher=FileWatcher(paths:paths,ignoredPaths:self.ignoredPaths,since:since,events:{ [weak self] in self?.receiveEvents($0) })
-            if !paths.isEmpty && self.watcher?.isWatching != true {
-                self.receiveEvents(paths.map { FileChangeEvent(path:$0,flags:UInt32(kFSEventStreamEventFlagUserDropped)) })
+            guard let self, !self.locked({ self.stopped }) else { return }
+            let ids = Set(active.map(\.id))
+            self.watches = self.watches.filter { ids.contains($0.key) }
+            for root in active {
+                let plan = IndexWatchRegion.plan(for: root, ignoredPaths: self.ignoredPaths, names: self.partitionNames)
+                if let installed = self.watches[root.id], installed.regions == plan, !installed.needsRestart,
+                   self.locked({ self.state.roots[root.id]?.watchCursors != nil }) { continue }
+                if self.attach(plan, to: root) { continue }
+                // Never leave a hole when a child or exclusion list fails.
+                let fallback = IndexWatchRegion(rootID: root.id, rootPath: root.path, scope: "", children: [], exclusions: [])
+                if self.attach([fallback], to: root) {
+                    self.log.error("Using a single unfiltered stream after partition setup failed")
+                    continue
+                }
+                self.watches[root.id] = nil
+                self.locked {
+                    self.requestFull(root.id, immediate: false, reason: "文件监听启动失败")
+                    self.persistSoon()
+                }
+                self.log.error("File watcher unavailable; retrying on the next refresh")
             }
         }
+    }
+
+    private func attach(_ regions: [IndexWatchRegion], to root: IndexedRoot) -> Bool {
+        let keys = regions.map(\.scope)
+        guard let cursors = locked({ state.roots[root.id]?.startingCursors(keys: keys) }) else { return false }
+        let token = UUID()
+        var streams: [FileWatcher] = []
+        for region in regions {
+            guard let since = cursors[region.scope] else { return false }
+            let stream = FileWatcher(paths: [region.path], ignoredPaths: ignoredPaths, since: since, region: region) { [weak self] events in
+                self?.control.async { [weak self] in
+                    guard let self, self.watches[root.id]?.token == token else { return }
+                    if events.contains(where: { $0.rootChanged || $0.idsWrapped }) {
+                        self.watches[root.id]?.needsRestart = true
+                    }
+                    self.receiveEvents(events, from: region)
+                }
+            }
+            guard stream.isWatching else { return false }
+            streams.append(stream)
+        }
+        // Callbacks queue behind this transaction on control. An old callback
+        // either ran before we read the cursors, or will be replayed by the new set.
+        guard locked({ () -> Bool in
+            guard !stopped, let current = state.roots[root.id], current.path == root.path,
+                  current.startingCursors(keys: keys) == cursors else { return false }
+            state.roots[root.id]?.watchCursors = cursors
+            persistSoon()
+            return true
+        }) else { return false }
+        watches[root.id] = Watches(token: token, regions: regions, streams: streams)
+        log.notice("index watch active: boot=\(root.path == "/"), streams=\(streams.count), exclusions=\(regions.reduce(0) { $0 + $1.exclusions.count })")
+        return true
     }
     /// Returns the current roots and whether their identity or availability changed.
     private func refreshRoots(preferences prefs: IndexingPreferences) throws -> (roots: [IndexedRoot], changed: Bool) {
@@ -558,6 +722,8 @@ public final class IndexService: @unchecked Sendable {
         let ids=Set(roots.map(\.id))
         scanSessions=scanSessions.filter {ids.contains($0.key)}
         localTurn.formIntersection(ids)
+        retryTurn.formIntersection(ids)
+        backlogOffsets = backlogOffsets.filter { ids.contains($0.key) }
         let manualFull=locked { () -> Bool in
             if fullRequested && Date() >= nextScanAfter {
                 fullRequested=false
@@ -588,12 +754,17 @@ public final class IndexService: @unchecked Sendable {
                 let currentID=FSEventsGetCurrentEventId()
                 let existing=roots.first { $0.id == root.id }
                 if let old=state.roots[root.id] {
-                    if old.path != root.path || old.cursor > currentID || (existing?.isOnline == false && root.isOnline) {
+                    let reset = (old.watchCursors?.values.max() ?? old.cursor) > currentID
+                    if old.path != root.path || reset || (existing?.isOnline == false && root.isOnline) {
                         stateChanged=true
                         state.roots[root.id]?.path=root.path
                         state.roots[root.id]?.cursor=currentID
+                        state.roots[root.id]?.watchCursors=nil
                         scanSessions.removeValue(forKey:root.id)
-                        requestFull(root.id,immediate:true,reason:old.path != root.path ? "索引位置路径变化" : old.cursor > currentID ? "文件事件编号重置" : "索引位置重新连接")
+                        state.roots[root.id]?.progress=nil
+                        state.roots[root.id]?.inFlight.removeAll { $0.isEmpty }
+                        state.roots[root.id]?.runningFull=nil
+                        requestFull(root.id,immediate:true,reason:old.path != root.path ? "索引位置路径变化" : reset ? "文件事件编号重置" : "索引位置重新连接")
                     }
                 } else {
                     // First installation/migration has no replay cursor. Seed
@@ -608,6 +779,7 @@ public final class IndexService: @unchecked Sendable {
                     if state.roots[root.id]?.inFlight.contains("") == true {
                         state.roots[root.id]?.inFlight.removeAll { $0.isEmpty }
                         state.roots[root.id]?.runningFull=nil
+                        state.roots[root.id]?.progress?[""]=nil
                         scanSessions[root.id]?.removeValue(forKey:"")
                     }
                 }
@@ -617,19 +789,47 @@ public final class IndexService: @unchecked Sendable {
             // flush that dirty inbox on every metadata time slice.
             if changed || stateChanged { try persistState() }
         }
+        try restoreTraversals(refreshed, preferences: prefs)
         updateWatchers(refreshed)
         return (refreshed,changed)
     }
     /// Claim one exact change before advancing a broad traversal. Also record
     /// it in inFlight so an older Wumi can still replay it after a downgrade.
-    private func nextPriorityScope(for root: IndexedRoot) -> String? {
-        let candidate=locked {state.roots[root.id]?.priorityInFlight ?? state.roots[root.id]?.priority?.first}
+    private func nextPriorityScope(for root: IndexedRoot, probeBacklog: Bool = false) -> String? {
+        let candidate: String? = locked {
+            guard let entry = state.roots[root.id] else { return nil }
+            if !probeBacklog { return entry.priorityInFlight ?? entry.priority?.first }
+            // A home-directory traversal can last hours. Look for one cheap
+            // leaf at the other end of the inbox without claiming a second
+            // directory, changing its order or sidelining new file events.
+            guard entry.priorityInFlight == nil, entry.priority?.isEmpty != false,
+                  !entry.pending.isEmpty, entry.inFlight.contains(where: {
+                      !$0.isEmpty && (scanSessions[root.id]?[$0]?.checkpoint.count ?? 0) >= 256
+                  }) else { return nil }
+            let offset = (backlogOffsets[root.id] ?? 0) % entry.pending.count
+            backlogOffsets[root.id] = offset + 1
+            let path = entry.pending[entry.pending.count - 1 - offset]
+            return entry.inFlight.contains(path) ? nil : path
+        }
         guard let path=candidate else {return nil}
         var info=stat()
-        let absolute=URL(fileURLWithPath:root.path).appendingPathComponent(path).path
-        let exact=lstat(absolute,&info) == 0 ? (info.st_mode & S_IFMT) != S_IFDIR : errno == ENOENT || errno == ENOTDIR
+        let url=URL(fileURLWithPath:root.path).appendingPathComponent(path)
+        let exact: Bool
+        if lstat(url.path,&info) == 0 {
+            // The scanner treats an application as one leaf. Do not make
+            // updates to it wait behind a long directory reconciliation.
+            exact = (info.st_mode & S_IFMT) != S_IFDIR ||
+                (url.pathExtension.lowercased() == "app" && (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) == true)
+        } else {
+            exact = errno == ENOENT || errno == ENOTDIR
+        }
         return locked {
             guard var entry=state.roots[root.id] else {return nil}
+            if probeBacklog {
+                // Matching and compaction may have run while lstat was in progress.
+                guard exact, entry.priorityInFlight == nil, entry.priority?.isEmpty != false,
+                      entry.pending.contains(path) else { return nil }
+            }
             if exact && entry.priorityInFlight == path {return path}
             if !exact {
                 // The event became a directory or an unreadable path. Let
@@ -647,6 +847,8 @@ public final class IndexService: @unchecked Sendable {
             } else {
                 entry.priority?.removeAll { $0 == path }
                 entry.pending.removeAll { $0 == path }
+                entry.progress?[path] = nil
+                if entry.retryInFlight == path { entry.retryInFlight = nil }
                 // The exact event can replace a directory whose traversal
                 // has already passed its own entry.
                 scanSessions[root.id]?.removeValue(forKey:path)
@@ -659,9 +861,8 @@ public final class IndexService: @unchecked Sendable {
             return exact ? path : nil
         }
     }
-    /// At most one whole and one local session per root. Alternate them so
-    /// neither an automatic whole scan nor a continuous event stream can starve
-    /// the other. Pending paths remain durable until their own session completes.
+    /// A disjoint gap repair can share the ordinary local time slices with
+    /// a long traversal. Overlapping ranges must still run sequentially.
     private func nextScope(for root: IndexedRoot, constrained: Bool, allowWhole: Bool = true) throws -> String? {
         try locked {
             // A live local session already owns its scope; do not repeatedly
@@ -679,27 +880,53 @@ public final class IndexService: @unchecked Sendable {
                 localTurn.insert(root.id)
                 log.notice("whole-root scan started for \(root.path, privacy: .public): \(full.reason, privacy: .public)")
             }
-            if !entry.inFlight.contains(where:{ !$0.isEmpty && $0 != entry.priorityInFlight }), !entry.pending.isEmpty {
-                entry.inFlight.append(entry.pending.removeFirst())
-                persistSoon()
+            if !entry.inFlight.contains(where:{ !$0.isEmpty && $0 != entry.priorityInFlight }) {
+                if let retry = entry.retries?.last, retry != priority,
+                   entry.pending.isEmpty || retryTurn.contains(root.id) {
+                    retryTurn.remove(root.id)
+                    entry.retries?.removeLast()
+                    if entry.retries?.isEmpty == true { entry.retries = nil }
+                    entry.retryInFlight = retry
+                    entry.inFlight.append(retry)
+                    persistSoon()
+                } else if !entry.pending.isEmpty {
+                    retryTurn.insert(root.id)
+                    entry.inFlight.append(entry.pending.removeFirst())
+                    persistSoon()
+                }
             }
+            entry.claimIndependentRepair()
             state.roots[root.id]=entry
             if startedFull { try persistState() }
-            let local=entry.inFlight.first { !$0.isEmpty && $0 != entry.priorityInFlight }
-            if let local, !allowWhole || !entry.inFlight.contains("") || localTurn.contains(root.id) {
+            let locals = entry.inFlight.filter { !$0.isEmpty && $0 != entry.priorityInFlight }
+            if let local = locals.first, !allowWhole || !entry.inFlight.contains("") || localTurn.contains(root.id)
+                || suspendedWhole(root.id, entry, constrained) {
+                if locals.count > 1 {
+                    state.roots[root.id]?.inFlight.removeAll { $0 == local }
+                    state.roots[root.id]?.inFlight.append(local)
+                }
                 localTurn.remove(root.id)
                 return local
             }
-            if allowWhole, entry.inFlight.contains("") { localTurn.insert(root.id);return "" }
+            if allowWhole, entry.inFlight.contains(""), !suspendedWhole(root.id, entry, constrained) {
+                localTurn.insert(root.id);return ""
+            }
             return nil
         }
+    }
+    /// A traversal with real progress can wait for power without being
+    /// abandoned. A request not yet started goes back to the deferred queue.
+    private func suspendedWhole(_ id: String, _ entry: IncrementalIndexState.Root, _ constrained: Bool) -> Bool {
+        constrained && entry.runningFull?.immediate == false && scanSessions[id]?[""]?.checkpoint.started == true
     }
     private func hasMetadataWork(roots: [IndexedRoot], constrained: Bool) -> Bool {
         locked {
             let now=Date().timeIntervalSince1970
             return roots.contains { root in
                 guard root.enabled,root.isOnline,let entry=state.roots[root.id] else { return false }
-                if !entry.inFlight.isEmpty || !entry.pending.isEmpty || !(entry.priority ?? []).isEmpty { return true }
+                if entry.inFlight.contains(where: { !$0.isEmpty }) || !entry.pending.isEmpty ||
+                    entry.retries?.isEmpty == false || entry.priority?.isEmpty == false { return true }
+                if entry.inFlight.contains("") { return !suspendedWhole(root.id, entry, constrained) }
                 guard let full=entry.fullRescan else { return false }
                 return full.immediate || (!constrained && entry.lastFullScan.map { now-$0 >= fullRescanCooldown } ?? true)
             }
@@ -903,7 +1130,7 @@ public final class IndexService: @unchecked Sendable {
     }
 
     /// Scans one scope to completion, suspension (yielding) or abandonment (power constraints).
-    private func scan(scope: String, root: IndexedRoot, preferences prefs: IndexingPreferences, deadline: TimeInterval, maximumItems: Int, priority: Bool = false) throws -> Int {
+    private func scan(scope: String, root: IndexedRoot, preferences prefs: IndexingPreferences, deadline: TimeInterval, maximumItems: Int) throws -> Int {
         let options=ScanOptions(includeHidden:prefs.includeHidden,excludeDevelopmentCaches:prefs.excludeDevelopmentCaches)
         let session:FileScanSession
         if let live=scanSessions[root.id]?[scope],!live.finished,live.matches(root:root,scope:scope,options:options) {session=live}
@@ -925,11 +1152,11 @@ public final class IndexService: @unchecked Sendable {
             if scanSessions[root.id]?[""]?.matches(root:root,scope:"",options:options) != true {
                 scanSessions[root.id,default:[:]][""]=try FileScanner(database:database,ignoredPaths:ignoredPaths).session(root:root,relativePath:"",options:options)
             }
-            scanSessions[root.id]?[""]?.preserveReconciledScope(scope)
         }
-        if priority, let sessions=scanSessions[root.id] {
+        if !whole, let sessions=scanSessions[root.id] {
             for (other,active) in sessions where other != scope && IndexRelativePath.contains(other,scope) {
                 active.preserveReconciledScope(scope)
+                locked { _ = state.roots[root.id]?.progress?[other]?.laterScopes.insert(scope) }
             }
         }
         // Only automatic reconciliations give way to battery, Low Power Mode and heat.
@@ -981,12 +1208,18 @@ public final class IndexService: @unchecked Sendable {
                 // inFlight. A long first scan can finish even under continuous
                 // file changes.
                 state.roots[root.id]?.inFlight.removeAll { $0 == scope }
+                state.roots[root.id]?.progress?[scope] = nil
                 if state.roots[root.id]?.priorityInFlight == scope {state.roots[root.id]?.priorityInFlight=nil}
-                if !result.complete {
-                    // Retry unreadable children once; a scope that itself cannot be
-                    // read waits for its next event instead of retrying every run.
-                    let retry=result.preservingPaths.filter { $0 != scope }
-                    if !retry.isEmpty {enqueueScopes(retry,rootID:root.id)}
+                if state.roots[root.id]?.retryInFlight == scope {
+                    state.roots[root.id]?.retryInFlight = nil
+                } else if !result.complete {
+                    // Never widen failures into the ancestor that just failed.
+                    // A failed retry waits for fresh events or a future scan.
+                    let retry = result.preservingPaths.filter { !$0.isEmpty && $0 != scope }
+                    if !retry.isEmpty {
+                        let existing = state.roots[root.id]?.retries ?? []
+                        state.roots[root.id]?.retries = IndexRelativePath.coalescing(existing + retry)
+                    }
                 }
                 if whole {
                     state.roots[root.id]?.lastFullScan=Date().timeIntervalSince1970
@@ -1006,13 +1239,12 @@ public final class IndexService: @unchecked Sendable {
             } else {
                 log.debug("scope scan finished: \(result.count) items, inserted \(writes.inserted), updated \(writes.updated), pruned \(session.pruned)")
             }
-        } else if deferrable && !yielding && refreshResources(force:false).constrained {
-            // Abandoned rather than suspended: a later scan restarts from the root,
-            // and its prune relies on IDs seen within one session.
+        } else if deferrable && !session.checkpoint.started && !yielding && refreshResources(force:false).constrained {
             try locked {
                 let request=state.roots[root.id]?.runningFull
                 state.roots[root.id]?.inFlight.removeAll { $0.isEmpty }
                 state.roots[root.id]?.runningFull=nil
+                state.roots[root.id]?.progress?[""]=nil
                 requestFull(root.id,immediate:false,reason:request?.reason ?? "电源受限时中止的整盘扫描")
                 try persistState()
             }
@@ -1027,12 +1259,13 @@ public final class IndexService: @unchecked Sendable {
     private func run() {
         let activity=ProcessInfo.processInfo.beginActivity(options:.background,reason:"在本机建立文件全文和图片索引")
         var continuation=false
+        var continuationDelay=scheduling.continuationDelay
         defer {
             ProcessInfo.processInfo.endActivity(activity)
             let plan=locked { () -> (TimeInterval, DispatchWorkItem)? in
                 executing=false;running=false
                 guard canRunLocked else { return nil }
-                if continuation || requested { return prepareRunLocked(after:scheduling.continuationDelay) }
+                if continuation || requested { return prepareRunLocked(after:requested ? scheduling.continuationDelay : continuationDelay) }
                 if fullRequested { return prepareRunLocked(after:max(scheduling.continuationDelay,nextScanAfter.timeIntervalSinceNow)) }
                 return nil
             }
@@ -1075,8 +1308,22 @@ public final class IndexService: @unchecked Sendable {
                 for turn in 0..<priorityLimit where !yielding && scheduling.now() < deadline {
                     let root=priorityRoots[(rootCursor+turn)%priorityRoots.count]
                     if let scope=nextPriorityScope(for:root) {
-                        let count=try scan(scope:scope,root:root,preferences:prefs,deadline:deadline,maximumItems:1,priority:true)
+                        let count=try scan(scope:scope,root:root,preferences:prefs,deadline:deadline,maximumItems:1)
                         remainingItems -= max(1,count)
+                    }
+                }
+            }
+            // Share the same time and item budgets. Keep the expedited
+            // file lane available even while a large local scan is active.
+            let busyRoots = eligible.filter { root in
+                scanSessions[root.id]?.contains { !$0.key.isEmpty && $0.value.checkpoint.count >= 256 } == true
+            }
+            if remainingItems >= 8, !busyRoots.isEmpty {
+                for turn in 0..<2 where !yielding && scheduling.now() < deadline {
+                    let root = busyRoots[(rootCursor + turn) % busyRoots.count]
+                    if let path = nextPriorityScope(for: root, probeBacklog: true) {
+                        _ = try scan(scope: path, root: root, preferences: prefs, deadline: deadline, maximumItems: 1)
+                        remainingItems -= 1
                     }
                 }
             }
@@ -1084,7 +1331,7 @@ public final class IndexService: @unchecked Sendable {
             let hasLocalWork=locked {
                 eligible.contains { root in
                     guard let entry=state.roots[root.id] else { return false }
-                    return !entry.pending.isEmpty || entry.inFlight.contains(where:{ !$0.isEmpty })
+                    return !entry.pending.isEmpty || entry.retries?.isEmpty == false || entry.inFlight.contains(where:{ !$0.isEmpty })
                 }
             }
             var remainingWholeItems=hasLocalWork ? max(1,remainingItems/2) : remainingItems
@@ -1112,6 +1359,16 @@ public final class IndexService: @unchecked Sendable {
                 }
             }
             rootCursor=nextSliceRoot
+            if ProcessInfo.processInfo.systemUptime >= nextProgressSave {
+                nextProgressSave = ProcessInfo.processInfo.systemUptime + scheduling.checkpointInterval
+                saveTraversalProgress()
+            }
+            // An immediate whole-volume reconciliation must continue even on
+            // battery. Space out its slices, but never delay a queued priority
+            // file. New file events can still advance the scheduled work.
+            if constrained, !advancedWhole.isEmpty, priorityRoots.isEmpty {
+                continuationDelay = max(continuationDelay, 0.45)
+            }
             // Start at most one claim per lane. The writer remains free to
             // publish directory changes while an expensive helper runs.
             if !yielding && !constrained {

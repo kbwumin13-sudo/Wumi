@@ -38,7 +38,10 @@ struct AgentSessionViewModel: Identifiable, Equatable {
   }
   let id: ID
   let binding: AgentBinding?
+  let projectDirectory: URL?
   let title: String
+  let sessionName: String?
+  var discriminator: String?
   let state: AgentWorkState
   let confidence: AgentStateConfidence
   let detailText: String?
@@ -48,6 +51,10 @@ struct AgentSessionViewModel: Identifiable, Equatable {
   let deliveries: [Delivery]
   let pendingReviewCount: Int
 
+  var sessionLabel: String {
+    (sessionName ?? "未命名会话") + (discriminator.map { " · #" + $0 } ?? "")
+  }
+  var fullTitle: String { title + " · " + sessionLabel }
   var provider: UsageProvider { id.source == .codex ? .codex : .gravity }
   var hasPendingDeliveries: Bool { pendingReviewCount > 0 }
   var staysExpanded: Bool { state.isPrimaryAttention || hasPendingDeliveries }
@@ -92,7 +99,7 @@ struct AgentTransitionBanner: Identifiable, Equatable {
   let id = UUID()
   let sessionID: AgentSessionViewModel.ID
   let kind: Kind
-  let title: String
+  var title: String
   let detail: String?
 }
 
@@ -121,6 +128,17 @@ struct AgentWorkPresentation {
       if lhs.state != rhs.state { return lhs.state.sortRank < rhs.state.sortRank }
       return (lhs.updatedAt ?? .distantPast) > (rhs.updatedAt ?? .distantPast)
     }
+    // Resolve duplicate names once per snapshot, never on an animation tick.
+    var occurrences = [String: Int]()
+    for session in sessions {
+      if let name = session.sessionName { occurrences[name, default: 0] += 1 }
+    }
+    for index in sessions.indices {
+      let session = sessions[index]
+      if session.sessionName.map({ occurrences[$0] == 1 }) != true {
+        sessions[index].discriminator = String(session.id.session.uuidString.suffix(8))
+      }
+    }
     for session in sessions {
       byID[session.id] = session
       summary.add(session)
@@ -134,7 +152,8 @@ struct AgentWorkPresentation {
       if let id = binding.project {
         projects[id, default: Project()].sessions.append(session)
         if session.hasPendingDeliveries { projects[id]?.pending = true }
-        projects[id]?.tooltip += "\n\(session.provider.rawValue) · \(session.state.rawValue)"
+        let label = session.projectDirectory.map { $0.lastPathComponent + " · " } ?? ""
+        projects[id]?.tooltip += "\n\(label)\(session.provider.rawValue) · \(session.sessionLabel) · \(session.state.rawValue)"
         if session.hasPendingDeliveries {
           projects[id]?.tooltip += " · \(session.pendingReviewCount) 待验收"
         }
@@ -252,10 +271,10 @@ struct AgentWorkTimeline {
       }
       let pending = reading.deliveries.count { (reviews[$0.id] ?? "待验收") == "待验收" }
       let name =
-        binding?.alias ?? binding?.root.lastPathComponent ?? reading.location
+        reading.projectDirectory?.lastPathComponent ?? binding?.alias ?? binding?.root.lastPathComponent ?? reading.location
         ?? String(id.session.uuidString.suffix(8))
       return Session(
-        id: id, binding: binding, title: name,
+        id: id, binding: binding, projectDirectory: reading.projectDirectory, title: name, sessionName: reading.sessionName,
         state: state, confidence: inferred ? .inferred : .verified, detailText: detail,
         startedAt: start, updatedAt: raw.timestamp ?? binding.flatMap { lastConfirmed[$0.id] },
         turn: raw.turn, deliveries: reading.deliveries, pendingReviewCount: pending)

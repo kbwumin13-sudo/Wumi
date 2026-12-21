@@ -28,7 +28,7 @@ enum FileOpenRouter {
         let target = resolvedFileURL(url)
         let values = try? target.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
         if values?.isDirectory == true && values?.isPackage != true { browse(target) }
-        else { NSWorkspace.shared.open(target) }
+        else { NSWorkspace.shared.open(target, configuration: .init(), completionHandler: nil) }
     }
 
     static func resolvedFileURL(_ url: URL) -> URL {
