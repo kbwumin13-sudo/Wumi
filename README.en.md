@@ -33,7 +33,7 @@ Agent Activity is off by default. When enabled, it reads local activity and usag
 
 Long Markdown previews and tables render visible content first. PDF thumbnails load on demand. Folder trees load a level at a time. Wumi builds archive trees in the background and opens files and links from File Transit asynchronously.
 
-Miji now watches the system volume in seven regions backed by the same index. It can recover local event gaps, resume long scans after restarting and slow low-priority work on battery or under thermal pressure.
+Miji now watches the system volume in seven regions backed by the same index. It can recover local event gaps, resume long scans after restarting and slow low-priority work on battery or under thermal pressure. Filename indexing is also decoupled from content/OCR extraction: full-disk filenames, personal documents and image OCR remain intact while system trees, dependency caches, hidden tool folders and high-entropy machine logs skip body extraction, backed by `auto_vacuum=INCREMENTAL`, idle FTS5 merges and mounted `.dmg` filtering. On a real 2.84M-file catalog, this reduced `index.sqlite` from **24.44 GiB** to **2.92 GiB** (**-88.1%**).
 
 | Development comparison | Earlier | Updated |
 | --- | ---: | ---: |

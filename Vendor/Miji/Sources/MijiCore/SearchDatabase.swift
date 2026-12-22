@@ -51,6 +51,9 @@ public final class SearchDatabase: @unchecked Sendable {
             }, nil, nil, nil)
             try execute("PRAGMA foreign_keys=ON;")
             if !readOnly {
+                if try pragmaInt64("PRAGMA page_count") == 0 {
+                    try execute("PRAGMA auto_vacuum=INCREMENTAL;")
+                }
                 try execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
                 let version = try prepare("PRAGMA user_version")
                 _ = try next(version)
@@ -552,6 +555,15 @@ public final class SearchDatabase: @unchecked Sendable {
         try synchronized {
             try run("UPDATE files SET content_state='error',content_error=? WHERE \(Self.signaturePredicate)\(Self.activePendingPredicate)",
                     [.string(message)] + signature(file))
+            return sqlite3_changes(connection) > 0
+        }
+    }
+
+    @discardableResult
+    func skipPendingContent(file: FileRecord) throws -> Bool {
+        try synchronized {
+            try run("UPDATE files SET content_state='skipped',content_error=NULL WHERE \(Self.signaturePredicate)\(Self.activePendingPredicate)",
+                    signature(file))
             return sqlite3_changes(connection) > 0
         }
     }

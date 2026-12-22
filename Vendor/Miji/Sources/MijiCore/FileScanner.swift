@@ -1,10 +1,22 @@
 import Foundation
 import Darwin
+import DiskArbitration
 
 public struct ScanOptions: Sendable, Codable, Equatable {
     public var includeHidden = true
     public var excludeDevelopmentCaches = false
-    public init(includeHidden: Bool = true, excludeDevelopmentCaches: Bool = false) { self.includeHidden=includeHidden; self.excludeDevelopmentCaches=excludeDevelopmentCaches }
+    public var smartContentFiltering = true
+    public init(includeHidden: Bool = true, excludeDevelopmentCaches: Bool = false, smartContentFiltering: Bool = true) {
+        self.includeHidden = includeHidden
+        self.excludeDevelopmentCaches = excludeDevelopmentCaches
+        self.smartContentFiltering = smartContentFiltering
+    }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        includeHidden = try values.decodeIfPresent(Bool.self, forKey: .includeHidden) ?? true
+        excludeDevelopmentCaches = try values.decodeIfPresent(Bool.self, forKey: .excludeDevelopmentCaches) ?? false
+        smartContentFiltering = try values.decodeIfPresent(Bool.self, forKey: .smartContentFiltering) ?? true
+    }
 }
 public struct ScanResult: Sendable {
     public var count: Int
@@ -42,8 +54,21 @@ public enum VolumeIdentity {
     public static func externalVolumes() -> [URL] {
         (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey,.volumeIsRemovableKey,.volumeIsBrowsableKey], options: [.skipHiddenVolumes]) ?? []).filter {
             let v = try? $0.resourceValues(forKeys: [.volumeIsInternalKey,.volumeIsRemovableKey,.volumeIsBrowsableKey])
-            return $0.path.hasPrefix("/Volumes/") && v?.volumeIsBrowsable != false && (v?.volumeIsInternal == false || v?.volumeIsRemovable == true)
+            return $0.path.hasPrefix("/Volumes/") && v?.volumeIsBrowsable != false
+                && (v?.volumeIsInternal == false || v?.volumeIsRemovable == true)
+                && !isDiskImage($0)
         }
+    }
+    /// Mounted `.dmg` / `.sparseimage` installer volumes report "Disk Image"
+    /// via DiskArbitration; skip them so transient app installers do not
+    /// accumulate as permanent offline external roots.
+    static func isDiskImage(_ url: URL) -> Bool {
+        guard let session = DASessionCreate(kCFAllocatorDefault),
+              let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, url as CFURL),
+              let desc = DADiskCopyDescription(disk) as? [String: Any] else { return false }
+        let model = (desc[kDADiskDescriptionDeviceModelKey as String] as? String)?.lowercased() ?? ""
+        let proto = (desc[kDADiskDescriptionDeviceProtocolKey as String] as? String)?.lowercased() ?? ""
+        return model.contains("disk image") || proto.contains("disk image")
     }
 }
 
@@ -275,10 +300,15 @@ final class FileScanSession {
         if v.isSymbolicLink == true {return false}
         if v.isDirectory == true,volumePolicy.skipsDirectory(path:url.path,volumeUUID:v.volumeUUIDString) {return false}
         let kind=FileKind.classify(extension:url.pathExtension,isDirectory:v.isDirectory == true)
-        let content=kind == .image || kind == .document || kind == .code
         let available=v.isUbiquitousItem != true || v.ubiquitousItemDownloadingStatus == .current || v.ubiquitousItemDownloadingStatus == .downloaded
         let signature=try FileSignature.read(canonical:url)
-        batch.append(FileRecord(rootID:root.id,relativePath:relative,name:name ?? url.lastPathComponent,fileExtension:url.pathExtension.lowercased(),kind:kind,size:signature.size,modified:signature.modified,inode:signature.inode,contentState:content ? (available ? "pending" : "deferred") : "skipped",contentError:available ? nil : "文件尚未下载到本机",created:v.creationDate?.timeIntervalSince1970,isDirectory:v.isDirectory,isPackage:v.isPackage))
+        let recordName = name ?? url.lastPathComponent
+        let content = ContentIndexPolicy.shouldExtractContent(
+            rootPath: root.path, relativePath: relative, name: recordName,
+            fileExtension: url.pathExtension, kind: kind, size: signature.size,
+            smartFiltering: checkpoint.options.smartContentFiltering
+        )
+        batch.append(FileRecord(rootID:root.id,relativePath:relative,name:recordName,fileExtension:url.pathExtension.lowercased(),kind:kind,size:signature.size,modified:signature.modified,inode:signature.inode,contentState:content ? (available ? "pending" : "deferred") : "skipped",contentError:available ? nil : "文件尚未下载到本机",created:v.creationDate?.timeIntervalSince1970,isDirectory:v.isDirectory,isPackage:v.isPackage))
         checkpoint.count += 1
         return v.isDirectory == true && v.isPackage != true
     }
