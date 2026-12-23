@@ -67,3 +67,25 @@ Bottom Left
 Bottom Right
 Middle Left
 Middle Right
+
+# Project file operations and preflight states
+Cancelled
+Cancelling…
+Changed after approval
+Compress
+Copy
+Could not verify contents
+Done
+Exported
+Extract
+Failed
+File Export
+In Progress
+Missing, unreadable or not downloaded
+Move
+Partially Failed
+Sync
+Verified
+Waiting
+ZIP Export
+Selective Sync

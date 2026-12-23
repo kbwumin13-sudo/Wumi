@@ -35,7 +35,7 @@ struct ProjectStrip: View {
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(.secondary)
         .frame(width: 18)
-        .help("项目现场")
+        .help(L("Project"))
 
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 4) {
@@ -88,24 +88,25 @@ struct ProjectStrip: View {
               )
             )
             .contextMenu {
-              Button("启动资源组") { projects.start(w.id, controller: controller) }
+              ProjectFileMenu(project: w.id)
+              Button(L("Launch Resources")) { projects.start(w.id, controller: controller) }
                 .disabled(projects.storage.projects[w.id]?.resources.isEmpty != false)
-              Button("关闭项目并保留现场") {
-                if !model.closeProject(w.id) { controller.presentError("请先完成重命名，并确认现场可保存。") }
+              Button(L("Close and Save Project")) {
+                if !model.closeProject(w.id) { controller.presentError(L("Finish renaming before saving the workspace.")) }
               }.disabled(!model.tabs.contains(where: { $0.namedWorkspaceID == w.id }))
-              Button("复制项目") { workspaces.duplicate(w.id) }
+              Button(L("Duplicate Project")) { workspaces.duplicate(w.id) }
               ForEach(projectWork?.sessions ?? []) { row in
                 if let binding = row.binding {
                   ForEach(row.deliveries) { item in
-                    Button("预览 " + (item.path as NSString).lastPathComponent) {
+                    Button(L("Preview")+" " + (item.path as NSString).lastPathComponent) {
                       activity.perform("预览", item, binding)
                     }
                   }
                 }
               }
-              if current { Button("保存当前现场") { controller.saveBoundWorkspace() } }
+              if current { Button(L("Save Workspace")) { controller.saveBoundWorkspace() } }
             }
-            .help("回到 " + w.name + (projectWork?.tooltip ?? ""))
+            .help(L("Switch Project")+" · " + w.name + (projectWork?.tooltip ?? ""))
             .accessibilityIdentifier("Project.Open." + w.id.uuidString)
           }
 
@@ -115,7 +116,7 @@ struct ProjectStrip: View {
             HStack(spacing: 4) {
               Image(systemName: "plus")
                 .font(.system(size: 10.5, weight: .semibold))
-              Text("保存项目")
+              Text(L("Save Project"))
                 .font(.system(size: 11.5, weight: .medium))
             }
             .foregroundStyle(.secondary)
@@ -131,7 +132,7 @@ struct ProjectStrip: View {
               pressScale: 0.965
             )
           )
-          .help("将当前标签保存为项目")
+          .help(L("Save Project"))
         }
         .padding(.vertical, 2)
         .padding(.trailing, 8)
@@ -162,7 +163,7 @@ struct ProjectStrip: View {
             HStack(spacing: 5) {
               Image(systemName: resources.isEmpty ? "plus.square" : "play.fill")
                 .font(.system(size: resources.isEmpty ? 11.5 : 10, weight: .semibold))
-              Text(resources.isEmpty ? "添加资源" : "启动 \(enabledCount) 项")
+              Text(resources.isEmpty ? L("Add Resources") : L("Run")+" "+String(enabledCount))
                 .font(.system(size: 11.5, weight: .semibold))
                 .contentTransition(.numericText())
               if failedCount > 0 {
@@ -188,6 +189,16 @@ struct ProjectStrip: View {
           .popover(isPresented: $resourcesVisible, arrowEdge: .bottom) { resourceList(id) }
 
           Button {
+            ProjectChanges.show(id)
+          } label: {
+            Image(systemName: "clock.arrow.circlepath")
+              .font(.system(size: 12, weight: .medium))
+              .frame(width: 24, height: 24).contentShape(Circle())
+          }
+          .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 12, hoverOpacity: 0.08, pressOpacity: 0.15, pressScale: 0.94))
+          .help(L("Recent Changes")).accessibilityLabel(L("Recent Changes"))
+
+          Button {
             resourcesVisible.toggle()
           } label: {
             Image(systemName: "slider.horizontal.3")
@@ -197,7 +208,7 @@ struct ProjectStrip: View {
               .contentShape(Circle())
           }
           .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 12, hoverOpacity: 0.08, pressOpacity: 0.15, pressScale: 0.94))
-          .help("管理资源组")
+          .help(L("Project Resources"))
         }
       }
 
@@ -212,7 +223,7 @@ struct ProjectStrip: View {
           Image(systemName: "folder")
             .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(.secondary)
-          Text("目录")
+          ViewThatFits(in:.horizontal){ Text(L("Folders")).fixedSize(); EmptyView() }
             .font(.system(size: 11.5, weight: .medium))
         }
         .padding(.horizontal, 8.5)
@@ -220,7 +231,7 @@ struct ProjectStrip: View {
         .contentShape(Capsule())
       }
       .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 12, hoverOpacity: 0.08, pressOpacity: 0.14, pressScale: 0.965))
-      .help("拖到打开或另存面板，或点击选择目录")
+      .help(L("Choose Folder…"))
       .onDrag {
         model.activePane.currentDirectory.map { NSItemProvider(object: $0 as NSURL) }
           ?? NSItemProvider()
@@ -238,7 +249,10 @@ struct ProjectStrip: View {
           Image(systemName: "tray.and.arrow.down")
             .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(transitDropTargeted || selectedCount > 0 ? Color.accentColor : .secondary)
-          Text(selectedCount == 0 ? "中转 \(transitCount)" : "暂存 \(selectedCount) 项")
+          ViewThatFits(in:.horizontal){
+            Text(selectedCount == 0 ? L("Tray")+" "+String(transitCount) : L("Stage Items")+" "+String(selectedCount)).fixedSize()
+            Text(String(selectedCount == 0 ? transitCount:selectedCount))
+          }
             .font(.system(size: 11.5, weight: selectedCount > 0 ? .semibold : .medium))
             .foregroundStyle(transitDropTargeted || selectedCount > 0 ? Color.accentColor : .primary)
             .monospacedDigit()
@@ -266,7 +280,7 @@ struct ProjectStrip: View {
       }
       .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 12, hoverOpacity: 0.08, pressOpacity: 0.14, pressScale: 0.965))
       .animation(WumiMotion.resolve(WumiMotion.quick, reduceMotion: reduceMotion), value: transitDropTargeted)
-      .help("暂存所选，或直接拖到这里")
+      .help(L("Add to File Transit"))
       .onDrop(of: [.fileURL], isTargeted: $transitDropTargeted) { providers in
         let target = id
         store.collection = target
@@ -376,7 +390,7 @@ struct ProjectStrip: View {
     let hasFailures = resources.contains(where: { projects.results[$0] == "失败" })
     return VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
-        Text("项目资源")
+        Text(L("Project Resources"))
           .font(.system(size: 14, weight: .semibold))
         if !resources.isEmpty {
           Text("\(resources.count)")

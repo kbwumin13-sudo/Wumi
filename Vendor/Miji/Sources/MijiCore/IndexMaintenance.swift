@@ -13,14 +13,14 @@ public struct IndexMaintenanceReport: Equatable, Sendable {
 public struct IndexCompactionOptions: Equatable, Sendable {
     /// Apply `ContentIndexPolicy` so ineligible files keep their filename rows
     /// while stripping bloated machine/cache/log content blobs and FTS terms.
-    public var smartContentFiltering = true
+    public var smartContentFiltering = false
     /// Prune offline external roots with at most `maxTinyOfflineRootFiles` files
     /// (typically transient `.dmg` installer images captured by older builds).
-    public var pruneTinyOfflineExternalRoots = true
+    public var pruneTinyOfflineExternalRoots = false
     public var maxTinyOfflineRootFiles = 20
 
-    public init(smartContentFiltering: Bool = true,
-                pruneTinyOfflineExternalRoots: Bool = true,
+    public init(smartContentFiltering: Bool = false,
+                pruneTinyOfflineExternalRoots: Bool = false,
                 maxTinyOfflineRootFiles: Int = 20) {
         self.smartContentFiltering = smartContentFiltering
         self.pruneTinyOfflineExternalRoots = pruneTinyOfflineExternalRoots
@@ -244,7 +244,7 @@ extension SearchDatabase {
                         fileExtension: ext, kind: kind, size: size,
                         smartFiltering: options.smartContentFiltering
                     )
-                    if !eligible {
+                    if options.smartContentFiltering && !eligible {
                         if case .integer = contentID { contentFilesStripped += 1 }
                         contentID = .null
                         contentState = "skipped"

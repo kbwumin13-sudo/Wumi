@@ -19,7 +19,7 @@ struct LightningResultsTable: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
+        scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         return scrollView
@@ -124,7 +124,7 @@ final class LightningResultsCoordinator: NSObject, NSTableViewDataSource, NSTabl
             case .size: 96.5
             case .modified: 145.5
             case .created: 146
-            case .actions: 184
+            case .actions: 106
             }
         }
     }
@@ -179,7 +179,8 @@ final class LightningResultsCoordinator: NSObject, NSTableViewDataSource, NSTabl
             tableColumn.headerCell = header
             tableColumn.title = title(column)
             tableColumn.width = column.width
-            tableColumn.minWidth = column == .actions ? column.width : 60
+            tableColumn.minWidth = column == .actions ? column.width : column == .name ? 121 : 60
+            if column == .actions { tableColumn.maxWidth = column.width }
             if column.sortKey != nil {
                 tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: true)
             }
@@ -195,7 +196,10 @@ final class LightningResultsCoordinator: NSObject, NSTableViewDataSource, NSTabl
         // sort (and must not change while SwiftUI builds this view), so `update()` puts the model's order back.
         applyingProgrammaticChange = true
         table.autosaveName = "DirDesk.LightningSearch.ResultColumns"
-        table.autosaveTableColumns = true
+        table.autosaveTableColumns = model?.savedRule == nil
+        if let widths = model?.savedRule?.widths {
+            for (column, width) in zip(table.tableColumns, widths) { column.width = width }
+        }
         applyingProgrammaticChange = false
         appliedSort = nil
         update()
@@ -450,8 +454,11 @@ final class LightningActionsCellView: NSTableCellView {
         self.identifier = identifier
         let stack = NSStackView(views: [preview, open, more])
         stack.orientation = .horizontal
-        stack.spacing = 15
-        stack.setCustomSpacing(17.5, after: open)
+        stack.spacing = 5
+        for button in [preview,open,more] {
+            button.widthAnchor.constraint(equalToConstant:25).isActive = true
+            button.heightAnchor.constraint(equalToConstant:23).isActive = true
+        }
         stack.alignment = .centerY
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
@@ -474,8 +481,11 @@ final class LightningActionsCellView: NSTableCellView {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .regular))
         let button = NSButton(title: title, image: image ?? NSImage(), target: target, action: action)
-        button.isBordered = false
-        button.imagePosition = .imageLeading
+        button.isBordered = true
+        button.bezelStyle = .accessoryBarAction
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel(title)
+        button.showsBorderOnlyWhileMouseInside = true
         button.imageHugsTitle = true
         button.font = .systemFont(ofSize: 11)
         button.contentTintColor = .labelColor

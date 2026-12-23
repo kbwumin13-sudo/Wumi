@@ -37,7 +37,7 @@ private struct BatchDrag: NSViewRepresentable {
         let host=TransitTileView(frame:.zero)
         host.store = .shared
         host.batchIDs=ids
-        host.toolTip="拖到目标窗口，松开前按 Esc 可取消"
+        host.toolTip=L("Drag to the destination. Press Esc to cancel.")
         return host
     }
     func updateNSView(_ host:TransitTileView,context:Context) { host.batchIDs=ids }
@@ -178,21 +178,27 @@ struct TransitShelfContent: View {
                 Image(systemName: "doc.on.doc").font(.system(size: 14)).frame(width: 30, height: 22)
             }
             .buttonStyle(TransitBarButtonStyle())
-            .help(ids.isEmpty ? L("Copy All") : "复制所选")
-            .accessibilityLabel(ids.isEmpty ? L("Copy All") : "复制所选")
+            .help(ids.isEmpty ? L("Copy All") : L("Copy Selection"))
+            .accessibilityLabel(ids.isEmpty ? L("Copy All") : L("Copy Selection"))
             .accessibilityIdentifier("FileTransit.CopyAll")
+            Button { CheckedExport.show(targets,project:store.collection) } label:{Image(systemName:"checklist").frame(width:26,height:22)}
+            .buttonStyle(TransitBarButtonStyle()).help(L("Check and Export…")).accessibilityLabel(L("Check and Export…"))
+            .disabled(targets.isEmpty)
             Button {store.chooseDestinationAndExport(targets,clearAfterwards:ids.isEmpty)} label:{
-                Label(ids.isEmpty ? L("Export & Clear") : "导出所选…",systemImage:"square.and.arrow.up")
-                    .font(.system(size:13)).padding(.horizontal,6).frame(height:22).fixedSize()
+                ViewThatFits(in:.horizontal){
+                    Label(ids.isEmpty ? L("Export & Clear") : L("Export Selection…"),systemImage:"square.and.arrow.up").fixedSize()
+                    Image(systemName:"square.and.arrow.up").accessibilityLabel(ids.isEmpty ? L("Export & Clear") : L("Export Selection…"))
+                }
+                    .font(.system(size:13)).padding(.horizontal,6).frame(height:22)
             }
             .buttonStyle(TransitBarButtonStyle())
             .disabled(store.isReadOnly)
-            .help(ids.isEmpty ? "只清理成功且未锁定的记录，保留其他项目引用" : "仅导出所选，不清理")
+            .help(ids.isEmpty ? L("Clear only exported, unlocked items. Keep other project links.") : L("Export and Keep Items"))
             .accessibilityIdentifier("FileTransit.ExportAll")
             HStack(spacing: 5) {
                 Image(systemName: "hand.draw")
                     .font(.system(size: 11.5, weight: .semibold))
-                Text((ids.isEmpty ? "拖出全部 " : "拖出所选 ") + String(targets.count) + " 项")
+                Text(ids.isEmpty ? LF("Drag All (%lld)",targets.count) : LF("Drag Selection (%lld)",targets.count))
                     .font(.system(size: 12, weight: .semibold))
                     .monospacedDigit()
                     .contentTransition(.numericText())
@@ -235,7 +241,7 @@ struct TransitShelfContent: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(WumiInteractiveButtonStyle(cornerRadius: 12, hoverOpacity: 0.09, pressOpacity: 0.16, pressScale: 0.93))
-                .help("取消选择")
+                .help(L("Deselect"))
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
             Spacer(minLength: 8)
@@ -262,8 +268,8 @@ struct TransitShelfContent: View {
             }
             .buttonStyle(TransitBarButtonStyle())
             .disabled(store.isReadOnly)
-            .help(ids.isEmpty ? L("Clear Unlocked Items") : "移除所选未锁定项")
-            .accessibilityLabel(ids.isEmpty ? L("Clear Unlocked Items") : "移除所选未锁定项")
+            .help(ids.isEmpty ? L("Clear Unlocked Items") : L("Remove Unlocked Selection"))
+            .accessibilityLabel(ids.isEmpty ? L("Clear Unlocked Items") : L("Remove Unlocked Selection"))
             .accessibilityIdentifier("FileTransit.Clear")
         }
         .padding(.horizontal, 18)
@@ -289,16 +295,16 @@ struct TransitShelfContent: View {
             if !workspaces.workspaces.isEmpty {
                 let ids=store.selectedRecordIDs
             Menu {
-                Button("显示全部") { store.collection=nil;store.selection = [] }
+                Button(L("Show All")) { store.collection=nil;store.selection = [] }
                 ForEach(workspaces.workspaces) { workspace in
                     let members = projects.storage.projects[workspace.id]?.transit ?? []
                     let live = members.intersection(store.items.map(\.id))
                     Menu(workspace.name + " · " + String(live.count)) {
-                        Button("打开项目托盘") { store.collection=workspace.id;store.selection=[] }
-                        Button("将所选加入项目") {
+                        Button(L("Open Project Tray")) { store.collection=workspace.id;store.selection=[] }
+                        Button(L("Add Selection to Project")) {
                             projects.change(workspace.id) { $0.transit = members.union(ids) }
                         }.disabled(ids.isEmpty)
-                        Button("从项目移出所选，保留原件") {
+                        Button(L("Unlink Selection from Project")) {
                             projects.change(workspace.id) { $0.transit = members.subtracting(ids) }; store.selection=[]
                         }.disabled(live.isDisjoint(with:ids))
                     }
@@ -310,7 +316,7 @@ struct TransitShelfContent: View {
                     Image(systemName: "folder")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(active ? Color.accentColor : .secondary)
-                    Text(workspaces.workspaces.first(where: { $0.id == store.collection })?.name ?? "全部")
+                    Text(workspaces.workspaces.first(where: { $0.id == store.collection })?.name ?? L("All"))
                         .font(.system(size: 11, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? Color.accentColor : .primary)
                         .lineLimit(1)
@@ -343,8 +349,8 @@ struct TransitShelfContent: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .frame(maxWidth: 124)
-            .help("管理项目托盘")
-            .accessibilityLabel("项目")
+            .help(L("Project Tray"))
+            .accessibilityLabel(L("Project"))
                 Spacer(minLength:4)
             }
             if store.visibleItems.isEmpty {
@@ -490,9 +496,9 @@ private struct TransitItemCard: View {
             .overlay(TransitTileHost(store: store, role: .item, targetID: item.id,
                                      toolTip: place + "\n" + L("Dragging out never moves the originals. A move drop takes unlocked items off the shelf; a copy drop keeps them.")))
             HStack(spacing: 2) {
-                cardButton("doc.on.doc", "复制", id: "CopyItem") { store.copyToClipboard(targets) }
-                cardButton("square.and.arrow.up", "分享…", id: "ShareItem") { store.share(targets) }
-                cardButton("arrow.up.doc", "导出…", id: "ExportItem") { store.chooseDestinationAndExport(targets, clearAfterwards:false) }
+                cardButton("doc.on.doc", L("Copy"), id: "CopyItem") { store.copyToClipboard(targets) }
+                cardButton("square.and.arrow.up", L("Share…"), id: "ShareItem") { store.share(targets) }
+                cardButton("arrow.up.doc", L("Export…"), id: "ExportItem") { store.chooseDestinationAndExport(targets, clearAfterwards:false) }
                 cardButton("eye", L("Quick Look"), id: "PreviewItem") { store.toggleQuickLook([item.id]) }
                 cardButton(item.isLocked ? "pin.fill" : "pin", item.isLocked ? L("Unlock item") : L("Lock item"), id: "LockItem",
                            tint: item.isLocked ? .orange : nil) { store.toggleLock(item.id) }
@@ -584,9 +590,9 @@ private struct TransitStackCard: View {
             .overlay(TransitTileHost(store: store, role: .stack, targetID: stack.id,
                                      toolTip: L("Drag this stack out") + "\n" + stack.items.map(shownName).joined(separator: "\n")))
             HStack(spacing: 2) {
-                cardButton("doc.on.doc", "复制", id: "CopyStack") { store.copyToClipboard((selected ? store.selectedRecordIDs : ids)) }
-                cardButton("square.and.arrow.up", "分享…", id: "ShareStack") { store.share((selected ? store.selectedRecordIDs : ids)) }
-                cardButton("arrow.up.doc", "导出…", id: "ExportStack") { store.chooseDestinationAndExport((selected ? store.selectedRecordIDs : ids), clearAfterwards:false) }
+                cardButton("doc.on.doc", L("Copy"), id: "CopyStack") { store.copyToClipboard((selected ? store.selectedRecordIDs : ids)) }
+                cardButton("square.and.arrow.up", L("Share…"), id: "ShareStack") { store.share((selected ? store.selectedRecordIDs : ids)) }
+                cardButton("arrow.up.doc", L("Export…"), id: "ExportStack") { store.chooseDestinationAndExport((selected ? store.selectedRecordIDs : ids), clearAfterwards:false) }
                 cardButton("eye", L("Quick Look"), id: "PreviewStack") { store.toggleQuickLook(ids) }
                 cardButton("square.split.1x2", L("Separate items"), id: "FlattenStack") { store.separate(stack.id) }
                     .disabled(store.isReadOnly)

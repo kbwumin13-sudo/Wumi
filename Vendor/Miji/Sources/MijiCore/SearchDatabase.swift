@@ -516,8 +516,12 @@ public final class SearchDatabase: @unchecked Sendable {
     }
 
     @discardableResult
+    func dataChangeCount() -> Int64 {
+        synchronized { sqlite3_total_changes64(connection) }
+    }
+
     public func completeContent(file: FileRecord, content: ExtractedContent) throws -> Bool {
-        try completeContent(file:file,raw:encoder.encode(content),requirePending:false)
+        try completeContent(file:file,raw:ContentCodec.encode(content),requirePending:false)
     }
 
     func completeContent(file: FileRecord, raw: Data, requirePending: Bool) throws -> Bool {
@@ -652,11 +656,11 @@ public final class SearchDatabase: @unchecked Sendable {
         try searchImpl(query, options: options, includeNames: false, cancelled: cancelled,onPartial:onPartial,traceCandidates:traceCandidates,onMetrics:onMetrics)
     }
 
-    private func searchImpl(_ query: String, options: SearchOptions, includeNames: Bool, cancelled: @escaping () -> Bool,
+    func searchImpl(_ query: String, options: SearchOptions, includeNames: Bool, exhaustive: Bool = false, cancelled: @escaping () -> Bool,
                             onPartial:(([SearchHit])->Void)?=nil, traceCandidates: Bool = false,
                             onMetrics: ((SearchMetrics) -> Void)? = nil) throws -> [SearchHit] {
         let started = DispatchTime.now().uptimeNanoseconds
-        let bounded = options.sort == .relevance && options.scope != .name
+        let bounded = !exhaustive && options.sort == .relevance && options.scope != .name
         let deadline = started + 2_000_000_000
         var phaseDeadline = started + 1_600_000_000
         func expired() -> Bool { bounded && DispatchTime.now().uptimeNanoseconds >= phaseDeadline }
@@ -719,6 +723,15 @@ public final class SearchDatabase: @unchecked Sendable {
             if let kind = options.kind { filters.append("f.kind=?"); filterValues.append(.string(kind.rawValue)) }
             if let kind = options.excludedKind { filters.append("f.kind!=?"); filterValues.append(.string(kind.rawValue)) }
             if options.onlineOnly { filters.append("r.online=1") }
+            let constraints = options.constraints
+            if let min = constraints.minBytes { filters.append("f.size>=?"); filterValues.append(.integer(min)) }
+            if let max = constraints.maxBytes { filters.append("f.size<?"); filterValues.append(.integer(max)) }
+            if let start = constraints.since { filters.append("f.modified>=?"); filterValues.append(.real(start)) }
+            if let end = constraints.before { filters.append("f.modified<?"); filterValues.append(.real(end)) }
+            if let prefix = constraints.directory {
+                filters.append("f.relative_path>=? AND f.relative_path<?")
+                filterValues += [.string(prefix),.string(String(prefix.dropLast()) + "0")]
+            }
             for term in terms where term.field != .text {
                 let predicate: String
                 switch term.field {
@@ -730,6 +743,10 @@ public final class SearchDatabase: @unchecked Sendable {
             }
             let positive = terms.filter { $0.field == .text && !$0.isExcluded }
             let textTerms = terms.filter { $0.field == .text }
+            let termValues = textTerms.map(\.value)
+            let positiveIndices = textTerms.indices.filter { !textTerms[$0].isExcluded }
+            let positiveValues = positiveIndices.map { termValues[$0] }
+            let phrase = positiveValues.joined(separator:" ")
             // Unified Han characters have no case mapping or NFC composition
             // with adjacent characters. A literal hit is already an exact
             // normalized hit; misses still take the general Unicode path.
@@ -738,7 +755,7 @@ public final class SearchDatabase: @unchecked Sendable {
             }
             // Exact evidence ranks candidates. Useful decoded bodies retain a short excerpt;
             // remaining selected summaries use the reserved time/byte allowance.
-            typealias Candidate=(SearchHit,Int,Int64?,String,tier:Int,strongName:Bool)
+            typealias Candidate=(SearchHit,Int,Int64?,String,tier:Int,strongName:Bool,bodyMask:UInt64)
             var hits: [Candidate] = []
             var seen = Set<Int64>()
             func better(_ left:Candidate,_ right:Candidate) -> Bool {
@@ -766,6 +783,7 @@ public final class SearchDatabase: @unchecked Sendable {
             var contentCacheID: Int64 = -1
             var cachedTerms: [(body: Bool, labels: Bool)] = []
             var cachedRelevance = 0
+            var bodyMask: UInt64 = 0
             var lastPartial=Date.distantPast
             /// Generate cheap, stable candidates before bounded exact verification.
             /// Copies share a request-local body cache; final limit is independent.
@@ -786,14 +804,19 @@ public final class SearchDatabase: @unchecked Sendable {
                         let contentID = sqlite3_column_int64(statement, 16)
                         if contentID != contentCacheID {
                             let content = try readContent(contentID)
-                            let body = Self.bodyHits(content?.text ?? "", textTerms.map(\.value), hanTerms: hanTerms)
+                            let body = Self.bodyHits(content?.text ?? "", termValues, hanTerms: hanTerms)
                             let labels = QueryParser.normalize(content?.labels.joined(separator: "\n") ?? "")
                             cachedTerms = textTerms.indices.map { (body[$0], labels.contains(textTerms[$0].value)) }
-                            let indices = textTerms.indices.filter { !textTerms[$0].isExcluded }
+                            // Preserve exact candidate evidence for the final summary. Label-only
+                            // and filename-only terms must not be highlighted as body matches.
+                            bodyMask = 0
+                            if body.count <= UInt64.bitWidth {
+                                for i in positiveIndices where body[i] { bodyMask |= 1 << i }
+                            }
                             cachedRelevance = ContentRelevanceScorer.strength(text: content?.text ?? "",
-                                positive: indices.map { textTerms[$0].value }, bodyMatches: indices.map { body[$0] })
+                                positive: positiveValues, bodyMatches: positiveIndices.map { body[$0] })
                             if cachedRelevance >= 2, summaries[contentID] == nil, let content {
-                                let matched = indices.filter { body[$0] }.map { textTerms[$0].value }
+                                let matched = positiveIndices.filter { body[$0] }.map { termValues[$0] }
                                 let snippet = Self.snippet(content.text, matching: matched)
                                 metrics.summariesBuilt += 1
                                 // Only the short excerpt and labels survive, charged to the same 16 MiB cache allowance.
@@ -838,11 +861,10 @@ public final class SearchDatabase: @unchecked Sendable {
                         hit.matchedIn = nameHit ? "文件名、正文" : "正文"
                     }
                     if readBody { score = cachedRelevance * 1_000 + (nameHit ? 100 : 0) }
-                    let phrase = positive.map(\.value).joined(separator: " ")
                     let strongName = options.scope != .content && !positive.isEmpty &&
                         (name == phrase || QueryParser.normalize((file.name as NSString).deletingPathExtension) == phrase ||
                          (positive.count == 1 && (name.hasPrefix(phrase) || pinyin.hasPrefix(phrase) || initials.hasPrefix(phrase))))
-                    hits.append((hit,score,bodyID,name,tier:Int(sqlite3_column_int(statement,17)),strongName:strongName))
+                    hits.append((hit,score,bodyID,name,tier:Int(sqlite3_column_int(statement,17)),strongName:strongName,bodyMask:bodyMask))
                     // A broad body query can match hundreds of thousands of
                     // paths. Keep only a bounded top set, not every snippet.
                     if hits.count > max(256,options.limit*2) {
@@ -995,9 +1017,12 @@ public final class SearchDatabase: @unchecked Sendable {
                         }
                         if let loaded {
                             content=loaded
-                            // The candidate pass's check, not another scan of the body per term.
-                            let found=textTerms.isEmpty ? [] : Self.bodyHits(content?.text ?? "",textTerms.map(\.value),hanTerms:hanTerms)
-                            bodyTerms=textTerms.indices.filter {!textTerms[$0].isExcluded && found[$0]}.map {textTerms[$0].value}
+                            if termValues.count <= UInt64.bitWidth {
+                                bodyTerms = positiveIndices.compactMap { candidate.bodyMask & (1 << $0) != 0 ? termValues[$0] : nil }
+                            } else {
+                                let found = Self.bodyHits(loaded.text,termValues,hanTerms:hanTerms)
+                                bodyTerms = positiveIndices.compactMap { found[$0] ? termValues[$0] : nil }
+                            }
                             labels=QueryParser.normalize(content?.labels.joined(separator:"\n") ?? "")
                             snippet=Self.snippet(content?.text ?? "",matching:bodyTerms)
                             metrics.summariesBuilt += 1
@@ -1140,7 +1165,7 @@ public final class SearchDatabase: @unchecked Sendable {
         init(_ cancelled: @escaping () -> Bool) { self.cancelled = cancelled }
     }
 
-    private static func hit(file: FileRecord, root: IndexedRoot, content: ExtractedContent?, terms: [QueryTerm], scope: SearchScope,
+    static func hit(file: FileRecord, root: IndexedRoot, content: ExtractedContent?, terms: [QueryTerm], scope: SearchScope,
                             bodyTerms:[String],normalizedLabels:String?=nil,cachedSnippet:String?=nil) -> SearchHit {
         let positive = terms.filter { $0.field == .text && !$0.isExcluded }.map(\.value)
         let name = QueryParser.normalize(file.name)

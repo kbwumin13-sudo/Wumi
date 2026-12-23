@@ -34,7 +34,9 @@ final class TabRuntime: ObservableObject, Identifiable {
         self.init(state: WorkspaceTab(pane: pane))
     }
 
+    @Published var pair: PaneLink?
     private func observe(_ pane: PaneRuntime) {
+        pane.onVisit = { [weak self] source in self?.follow(source) }
         pane.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
     }
 
@@ -58,6 +60,7 @@ final class TabRuntime: ObservableObject, Identifiable {
     /// Switches layout, creating panes at the active pane's folder or dropping trailing panes.
     func setLayout(_ newLayout: PaneLayout, configuration: ViewConfiguration) {
         guard newLayout != layout else { return }
+        pair=nil
         let needed = newLayout.paneCount
         var list = panes
         if list.count < needed {
@@ -93,6 +96,7 @@ final class TabRuntime: ObservableObject, Identifiable {
 
     func closeActivePane() {
         guard panes.count > 1 else { return }
+        pair=nil
         panes.removeAll { $0.id == activePaneID }
         layout = Self.layout(forCount: panes.count)
         activePaneID = panes[0].id
@@ -120,6 +124,9 @@ final class WorkspaceModel: ObservableObject {
         willSet {
             if newValue != activeTabID {tabs.first(where:{$0.id==activeTabID})?.panes.forEach{$0.captureScrollAnchor?()}}
             if newValue != activeTabID, tabs.first(where: { $0.id == newValue })?.namedWorkspaceID != tabs.first(where: { $0.id == activeTabID })?.namedWorkspaceID {
+                if let previous=tabs.first(where:{$0.id==activeTabID})?.namedWorkspaceID {
+                    ProjectChanges.close(previous)
+                }
                 ProjectLibrary.shared.save(self)
             }
         }

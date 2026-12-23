@@ -144,7 +144,12 @@ final class ContentMaintenanceTests: XCTestCase {
         }
         try db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
-        let result = try SearchDatabase.compact(from: srcURL, to: dstURL)
+        let preserved = try SearchDatabase.compact(from: srcURL, to: root.appendingPathComponent("preserved.sqlite"))
+        XCTAssertEqual(preserved.rootsKept, 3)
+        XCTAssertEqual(preserved.filesKept, Int64(files.count))
+        XCTAssertEqual(preserved.contentFilesKept, 4)
+        XCTAssertEqual(preserved.contentFilesStripped, 0)
+        let result = try SearchDatabase.compact(from: srcURL, to: dstURL, options: .init(smartContentFiltering: true, pruneTinyOfflineExternalRoots: true))
         XCTAssertEqual(result.rootsKept, 2)
         XCTAssertEqual(result.rootsPruned, 1)
         XCTAssertEqual(result.contentFilesKept, 2)

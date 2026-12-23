@@ -634,6 +634,7 @@ final class FileTransitStore: ObservableObject {
         let flag = OperationCenter.CancelFlag()
         exportCollection=collection
         exportCancel = flag
+        let job=OperationLog.shared.begin("File Export",records.compactMap{fileURL($0)},folder){flag.cancel()}
         exportProgress = ExportProgress(completed: 0, total: records.count)
         let root = managedRoot
         DispatchQueue.global(qos: .userInitiated).async {
@@ -643,7 +644,10 @@ final class FileTransitStore: ObservableObject {
                 }
             })
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finishExport(report, total: records.count, clearAfterwards: clearAfterwards) }
+                MainActor.assumeIsolated { OperationLog.shared.finish(job,outputs:Array(report.destinations.values),errors:records.compactMap{item in report.failures[item.id].map{item.name+" · "+$0}},cancelled:report.wasCancelled) { [weak self] in
+                        self?.export(Array(report.failures.keys),to:folder,clearAfterwards:false)
+                    }
+                    self.finishExport(report, total: records.count, clearAfterwards: clearAfterwards) }
             }
         }
     }

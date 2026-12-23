@@ -494,10 +494,12 @@ final class FolderSyncRun: ObservableObject {
         phase = .syncing(analysis, presentation)
         store.setRunning(presetID, true)
         let run = self
+        let target=analysis.preset.direction == .updateLeft ? analysis.preset.leftURL:analysis.preset.rightURL
+        let job=OperationLog.shared.begin("Sync", [target == analysis.preset.leftURL ? analysis.preset.rightURL:analysis.preset.leftURL],target){flag.cancel()}
         let report: @Sendable (FolderSyncProgress) -> Void = { value in
             guard throttle.allows() else { return }
             Task { @MainActor in
-                if case .syncing = run.phase { run.progress = value }
+                if case .syncing = run.phase { run.progress = value; OperationLog.shared.progress(job,value.currentRelativePath ?? "") }
             }
         }
         Task {
@@ -505,6 +507,10 @@ final class FolderSyncRun: ObservableObject {
             let result = await FolderSyncEngine.apply(analysis, decisions: decisions, cancel: flag, progress: report)
             store.setRunning(presetID, false)
             let preset = analysis.preset
+            OperationLog.shared.sync(job,result,target:target){
+                guard let preset = store.preset(analysis.preset.id) else {return}
+                PairedSync.show(preset)
+            }
             switch result {
             case .success(let summary):
                 phase = .finished(summary)

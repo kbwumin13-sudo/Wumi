@@ -7,7 +7,7 @@ public enum ShortcutCommand: String, Codable, CaseIterable, Sendable {
     case layoutSingle, layoutTwoColumns, layoutTwoRows, layoutFourGrid, layoutOneLeftTwoRight, layoutTwoLeftOneRight
     case layoutOneTopTwoBottom, layoutTwoTopOneBottom, layoutThreeRows, layoutThreeColumns, layoutFourColumns, layoutFourRows
     case previousPane, nextPane, toggleInspector, iconView, listView, columnView, imageView
-    case batchRename, openTerminal, openEditor
+    case batchRename, openTerminal, openEditor, commandPalette
 
     /// Pane layout selected by a layout command, if any.
     public var paneLayout: PaneLayout? {
@@ -154,8 +154,9 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
 }
 
 public enum ShortcutDefaults {
-    /// Primary bindings shipped by the original (35 of 47 commands are bound).
+    /// Built-in key bindings, including the app-local command panel.
     public static let primary: [ShortcutCommand: ShortcutBinding] = [
+        .commandPalette: .init([.shift,.cmd], "p"),
         .copy: .init([.cmd], "c"),
         .search: .init([.cmd], "f"),
         .openTerminal: .init([.option, .cmd], "t"),

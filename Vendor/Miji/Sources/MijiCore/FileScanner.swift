@@ -5,6 +5,7 @@ import DiskArbitration
 public struct ScanOptions: Sendable, Codable, Equatable {
     public var includeHidden = true
     public var excludeDevelopmentCaches = false
+    public var contentFolders: [String: [String]] = [:]
     public var smartContentFiltering = true
     public init(includeHidden: Bool = true, excludeDevelopmentCaches: Bool = false, smartContentFiltering: Bool = true) {
         self.includeHidden = includeHidden
@@ -15,6 +16,7 @@ public struct ScanOptions: Sendable, Codable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         includeHidden = try values.decodeIfPresent(Bool.self, forKey: .includeHidden) ?? true
         excludeDevelopmentCaches = try values.decodeIfPresent(Bool.self, forKey: .excludeDevelopmentCaches) ?? false
+        contentFolders = try values.decodeIfPresent([String:[String]].self, forKey:.contentFolders) ?? [:]
         smartContentFiltering = try values.decodeIfPresent(Bool.self, forKey: .smartContentFiltering) ?? true
     }
 }
@@ -306,7 +308,7 @@ final class FileScanSession {
         let content = ContentIndexPolicy.shouldExtractContent(
             rootPath: root.path, relativePath: relative, name: recordName,
             fileExtension: url.pathExtension, kind: kind, size: signature.size,
-            smartFiltering: checkpoint.options.smartContentFiltering
+            smartFiltering: checkpoint.options.smartContentFiltering, includedFolders: checkpoint.options.contentFolders[root.id]
         )
         batch.append(FileRecord(rootID:root.id,relativePath:relative,name:recordName,fileExtension:url.pathExtension.lowercased(),kind:kind,size:signature.size,modified:signature.modified,inode:signature.inode,contentState:content ? (available ? "pending" : "deferred") : "skipped",contentError:available ? nil : "文件尚未下载到本机",created:v.creationDate?.timeIntervalSince1970,isDirectory:v.isDirectory,isPackage:v.isPackage))
         checkpoint.count += 1

@@ -265,6 +265,64 @@ public final class NameSearchEngine: @unchecked Sendable {
         try search(query, options: options, lastUses: [:], cancelled: cancelled)
     }
 
+    /// Reuse the already mapped size/date columns. Sorting SQLite's skipped
+    /// rows by date would read large parts of the catalog on every sparse query.
+    /// Never wait behind a refresh, nor hold the lock while reading files.
+    func lookupCandidates(options: SearchOptions, roots: [String], cancelled: @escaping () -> Bool) throws -> [Int64] {
+        guard !roots.isEmpty, operationLock.try() else { return [] }
+        defer { operationLock.unlock() }
+        stateLock.lock(); let current = snapshot; stateLock.unlock()
+        guard let current else { return [] }
+        let allowed = Set(roots.compactMap { current.rootKeys[$0] })
+        var lane = [UInt8](repeating:0,count:current.extensionKeys.count)
+        for (ext,group) in [("log",1),("csv",2),("tsv",2),("txt",3),("md",4),("markdown",4)] {
+            if let key = current.extensionKeys[ext] { lane[Int(key)] = UInt8(group) }
+        }
+        let newer: (NameRankedHit,NameRankedHit) -> Bool = { left,right in
+            let a = Int(left.index), b = Int(right.index)
+            let x = current.modified[a], y = current.modified[b]
+            return x == y ? current.ids[a] > current.ids[b] : x > y
+        }
+        var groups = (0..<4).map { _ in NameHitHeap(capacity:256,better:newer) }
+        for i in 0..<current.ids.count {
+            if i & 2047 == 0, cancelled() { throw CancellationError() }
+            let ext = Int(current.extensions[i])
+            guard ext < lane.count, lane[ext] != 0, current.live[i] != 0,
+                  allowed.contains(current.roots[i]) else { continue }
+            let size = current.sizes[i]
+            guard size > 0, options.constraints.accepts(size:size,modified:current.modified[i]) else { continue }
+            var group = Int(lane[ext])-1
+            if (group == 1 && size <= ContentIndexPolicy.maxCodeAndDataBytes) ||
+                (group == 2 && size <= ContentIndexPolicy.maxPlainTextBytes) { group = 3 }
+            groups[group].insert(NameRankedHit(index:UInt32(i),score:0))
+        }
+        // Wumi's mapped cache has no location column. Check only shortlisted
+        // IDs against the same SQL tier predicate, never rebuild the name map.
+        let reader = try NameMetadataReader(url: databaseURL, immutable: immutable, cancelled: cancelled)
+        let check = try reader.prepare("SELECT relative_path FROM files WHERE id=? AND \(SearchDatabase.locationTier("files"))=0")
+        defer { sqlite3_finalize(check) }
+        var selected = [[Int64]]()
+        for group in groups {
+            var list = [Int64]()
+            for hit in group.sorted() {
+                if cancelled() { throw CancellationError() }
+                let id = current.ids[Int(hit.index)]
+                sqlite3_reset(check)
+                sqlite3_bind_int64(check, 1, id)
+                guard try reader.next(check) else { continue }
+                if let prefix = options.constraints.directory, !reader.text(check,0).hasPrefix(prefix) { continue }
+                list.append(id)
+                if list.count == 64 {break}
+            }
+            selected.append(list)
+        }
+        var ids = [Int64]()
+        for rank in 0..<64 {
+            for list in selected where rank < list.count { ids.append(list[rank]) }
+        }
+        return ids
+    }
+
     /// Put files used in Miji first, then fill the list with recently modified files.
     public func recentFiles(query: String = "", options: SearchOptions, cancelled: @escaping () -> Bool = { false }) throws -> [Int64] {
         var options = options
@@ -292,7 +350,9 @@ public final class NameSearchEngine: @unchecked Sendable {
         // the catalog authorizes every root represented in the snapshot.
         let filtersRoots = allowedRoots.contains(false)
         let pathTerms = parsed.terms.filter { $0.field == .path }
-        let pathMatcher = pathTerms.isEmpty ? nil : NamePathMatcher(pathTerms)
+        let constraints = options.constraints
+        let checkRange = constraints.hasRange
+        let pathMatcher = pathTerms.isEmpty && constraints.directory == nil ? nil : NamePathMatcher(pathTerms, directory: constraints.directory)
         // Resolve aliases and interned keys once, before visiting candidates.
         // Missing exclusions impose no restriction; missing positive keys can
         // never match. Still visit the core to retain its cancellation checks.
@@ -344,6 +404,7 @@ public final class NameSearchEngine: @unchecked Sendable {
             let i = Int(index)
             guard filtersPossible, !filtersRoots || allowedRoots[Int(current.roots[i])],
                   kind == nil || current.kinds[i] == kind else { return }
+            if checkRange && !constraints.accepts(size:current.sizes[i], modified:current.modified[i]) { return }
             for filter in filters {
                 let match = (filter.isKind ? current.kinds[i] : current.extensions[i]) == filter.value
                 if filter.isExcluded ? match : !match { return }
@@ -478,11 +539,16 @@ public final class NameSearchEngine: @unchecked Sendable {
     private func pathMatches(_ matcher: NamePathMatcher, current: NameSnapshot, options: SearchOptions, reader: NameMetadataReader) throws -> [UInt64] {
         var sql = "SELECT id,relative_path FROM files"
         if options.rootID != nil { sql += " WHERE root_id=?" }
+        if options.constraints.directory != nil {
+            sql += (options.rootID == nil ? " WHERE " : " AND ") + "relative_path>=? AND relative_path<?"
+        }
         // The bitset is order-independent. SQLite can read both the rowid and
         // the path from UNIQUE(root_id, relative_path) without visiting files.
         let rows = try reader.prepare(sql)
         defer { sqlite3_finalize(rows) }
-        if let root = options.rootID { try reader.bind([root], to: rows) }
+        var values = [options.rootID].compactMap { $0 }
+        if let prefix = options.constraints.directory { values += [prefix,String(prefix.dropLast())+"0"] }
+        if !values.isEmpty { try reader.bind(values, to: rows) }
         var bits = [UInt64](repeating: 0, count: (current.ids.count + 63) / 64)
         while try reader.next(rows) {
             if matcher.matches(rows, column: 1, reader: reader),
@@ -498,13 +564,16 @@ private struct NamePathMatcher {
     private let terms: [QueryTerm]
     private let ascii: [[UInt8]]?
 
-    init(_ terms: [QueryTerm]) {
+    private let directory: String?
+    init(_ terms: [QueryTerm], directory: String? = nil) {
+        self.directory = directory
         self.terms = terms
         let needles = terms.map { Array($0.value.utf8) }
         ascii = needles.allSatisfy { $0.allSatisfy { (0x20...0x7e).contains($0) } } ? needles : nil
     }
 
     func matches(_ row: OpaquePointer, column: Int32, reader: NameMetadataReader) -> Bool {
+        if let directory, !reader.text(row, column).hasPrefix(directory) { return false }
         if let ascii, let bytes = sqlite3_column_text(row, column) {
             let count = Int(sqlite3_column_bytes(row, column))
             if miji_path_supports_ascii_terms(bytes, count) != 0 {

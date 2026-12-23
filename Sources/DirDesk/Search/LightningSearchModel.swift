@@ -332,6 +332,31 @@ final class LightningSearchModel: ObservableObject {
         if scope != .selected { scope = .selected } else { scheduleSearch(immediately: true) }
     }
 
+    @Published var savedRule: SmartRule?
+
+    func ruleDraft() -> SmartRule? {
+        guard let (_, roots) = resolveScope(), !isSearchBlocked else { return nil }
+        let widths = focus.tableView?.tableColumns.map { Double($0.width) } ?? []
+        return SmartRule(id: savedRule?.id ?? UUID(), name: savedRule?.name ?? fieldText,
+                         project: savedRule?.project, roots: roots, visual: mode == .visual ? visual : nil,
+                         expression: expressionText, sensitive: expressionMatchCase,
+                         sort: sortKey.rawValue, descending: sortDescending, widths: widths)
+    }
+
+    func restore(_ rule: SmartRule) {
+        savedRule = rule
+        mode = rule.visual == nil ? .expression : .visual
+        visual = rule.visual ?? LightningVisualQuery()
+        expressionText = rule.expression
+        expressionMatchCase = rule.sensitive
+        selectedFolders = rule.roots
+        scope = rule.roots.isEmpty ? .computer : .selected
+        sortKey = LightningSortKey(rawValue: rule.sort) ?? .modified
+        sortDescending = rule.descending
+        isPinned = true
+        scheduleSearch(immediately: true)
+    }
+
     private func resolveScope() -> (scope: LightningScope, folders: [URL])? {
         switch scope {
         case .computer:
@@ -363,6 +388,7 @@ final class LightningSearchModel: ObservableObject {
     func scheduleSearch(immediately: Bool = false) {
         pendingSearch?.cancel()
         pendingSearch = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             if !immediately {
                 try? await Task.sleep(for: .milliseconds(35))
                 if Task.isCancelled { return }

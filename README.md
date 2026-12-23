@@ -1,17 +1,22 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-1.5-dark.png">
-  <img src="docs/assets/banner-1.5-light.png" alt="Wumi 1.5 · 同一项目的多个会话在菜单栏并排显示" width="100%">
-</picture>
+# Wumi 1.6.0
 
 <p align="center">
-  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-arm64.dmg"><strong>下载 Wumi 1.5.0</strong></a>　·　
-  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-demo.mp4">下载 23 秒演示</a>　·　
-  <a href="docs/releases/v1.5.0.md">完整更新</a>　·　
-  <a href="docs/benchmarks/v1.5.0.md">性能实测</a>　·　
+  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.6.0/Wumi-1.6.0-arm64.dmg"><strong>下载 Wumi 1.6.0</strong></a>　·　
+  <a href="https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-demo.mp4">1.5 会话演示</a>　·　
+  <a href="docs/releases/v1.6.0.md">完整更新</a>　·　
+  <a href="docs/benchmarks/v1.5.0.md">1.5 性能实测</a>　·　
   <a href="README.en.md">English</a>
 </p>
 
 Wumi 是一款原生 macOS 文件管理器。把分散的目录存成项目，跨文件夹收集要交付的文件，还能在菜单栏跟进 Codex 和 Antigravity 的工作。
+
+## 从查找到交付
+
+**搜索更精确。** 内置[觅迹 1.5.0](https://github.com/kbwumin13-sudo/miji/releases/tag/v1.5.0) 增加日期、大小和文件夹筛选、常用搜索与同文折叠。结果较少时可自动补查部分未收录的本地文本，标记「本次查到」。临时正文不写入索引。右键检查收录原因，按需重试。
+
+**回到项目。** 在高级搜索中保存智能文件夹，点项目栏时钟查看最近新增和修改。打开双窗格后可联动浏览、比较两份目录并只同步勾选项。按 **⇧⌘P** 搜索命令、项目和书签。
+
+**导出前核对。** 中转站支持同名、缺失、重复内容及验收版本检查，导出到文件夹或 ZIP 时可校验。文件操作中心保留本次运行的任务及失败详情。[查看入口和使用限制](docs/releases/v1.6.0.md)
 
 [![Wumi 1.5 动画预览，展开会话、并排查看两个客户端、添加项目目录](docs/assets/wumi-1.5-motion.gif)](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-demo.mp4)
 
@@ -71,7 +76,7 @@ Wumi 是一款原生 macOS 文件管理器。把分散的目录存成项目，�
 
 ## 安装与构建
 
-适用于 **Apple Silicon，macOS 15 或更新版本**。[下载 DMG](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-arm64.dmg) 后把 Wumi 拖入「应用程序」。公开包使用 ad-hoc 签名，未经 Apple 公证。首次启动和校验步骤见[安装说明](docs/构建与运行.md)。
+适用于 **Apple Silicon，macOS 15 或更新版本**。[下载 DMG](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.6.0/Wumi-1.6.0-arm64.dmg) 后把 Wumi 拖入「应用程序」。公开包使用 ad-hoc 签名，未经 Apple 公证。首次启动和校验步骤见[安装说明](docs/构建与运行.md)。
 
 从源码构建需要 Xcode、Swift 6.2+ 和 `rustc`。读取 DeepSeek 的压缩日志还需要构建机安装 Homebrew zstd。
 

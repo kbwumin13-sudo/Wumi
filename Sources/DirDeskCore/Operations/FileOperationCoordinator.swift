@@ -300,7 +300,7 @@ public final class FileOperationCoordinator: @unchecked Sendable {
     }
 
     /// copyfile(3) with ALL|RECURSIVE|EXCL|NOFOLLOW|CLONE into a partial name, then rename into place.
-    func copyItem(from source: URL, to destination: URL, isCancelled: @escaping @Sendable () -> Bool,
+    public func copyItem(from source: URL, to destination: URL, isCancelled: @escaping @Sendable () -> Bool,
                   onBytes: @escaping (Int64) -> Void) throws -> Int64 {
         let partial = destination.deletingLastPathComponent().appendingPathComponent(".dirdesk-partial-\(UUID().uuidString)")
         let context = CopyContext(isCancelled: isCancelled, onBytes: onBytes)

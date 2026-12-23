@@ -142,7 +142,24 @@ final class MijiSearchModel: ObservableObject {
     @Published var hits: [SearchHit] = []
     @Published var selectedID: Int64? { didSet { if selectedID != oldValue { loadPreview() } } }
     @Published var kind: FileKind? { didSet { if kind != oldValue { scheduleSearch() } } }
-    @Published var rootID: String? { didSet { if rootID != oldValue { scheduleSearch() } } }
+    @Published var rootID: String? { didSet { if rootID != oldValue { refinements.directory=nil; scheduleSearch() } } }
+    @Published var refinements = Refinements() { didSet { if refinements != oldValue { scheduleSearch() } } }
+    @Published var onlineOverride: Bool? { didSet { if onlineOverride != oldValue {scheduleSearch()} } }
+    @Published var savedSearches = SavedSearch.load() {
+        didSet {if let data=try? JSONEncoder().encode(savedSearches){UserDefaults.standard.set(data,forKey:"Wumi.Miji.SavedSearches.v1")}}
+    }
+    @Published private(set) var foldedCount = 0
+    @Published private(set) var lookupStatus:String?
+    private var lookupTicket:MijiSearchTicket?
+    private var pendingFileLookup:URL?
+    private var temporaryResults=[SearchHit]()
+    private let lookupQueue=DispatchQueue(label:"wumi.miji.lookup",qos:.utility)
+    var canLookup:Bool { mode.searchesIndex && QueryParser.parse(query).terms.contains{$0.field == .text && !$0.isExcluded} }
+    var searchDatabaseURL:URL? {service.engine?.databaseURL}
+    var preferences:IndexingPreferences {
+        get {service.indexingPreferences}
+        set {service.updateIndexingPreferences(newValue)}
+    }
     @Published var scope = SearchScope.all { didSet { if scope != oldValue { scheduleSearch() } } }
     @Published var sort = SearchSort.relevance { didSet { if sort != oldValue { scheduleSearch() } } }
     @Published var context: URL? { didSet { if context != oldValue { scheduleSearch() } } }
@@ -172,8 +189,8 @@ final class MijiSearchModel: ObservableObject {
     @Published private(set) var searchLimited = false
     private var generation: UInt64 = 0
     var onlineOnly: Bool {
-        get { !service.indexingPreferences.retainOffline }
-        set { var value = service.indexingPreferences; value.retainOffline = !newValue; service.updateIndexingPreferences(value) }
+        get { onlineOverride ?? !service.indexingPreferences.retainOffline }
+        set { onlineOverride = newValue }
     }
 
     private let localPreviewURL: @Sendable (SearchHit) -> URL?
@@ -240,7 +257,7 @@ final class MijiSearchModel: ObservableObject {
                 if self.requestedVisible { self.catalogChangedWhileHidden = true }
                 return
             }
-            if self.searching || self.searchWork != nil { self.refreshAfterSearch = true }
+            if self.searching || self.lookupTicket != nil || self.searchWork != nil { self.refreshAfterSearch = true }
             else { self.scheduleCatalogRefresh() }
         }.store(in: &subscriptions)
         service.$contentGeneration.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
@@ -250,7 +267,7 @@ final class MijiSearchModel: ObservableObject {
                 if self.requestedVisible {self.catalogChangedWhileHidden=true}
                 return
             }
-            if self.searching || self.searchWork != nil {self.refreshAfterSearch=true}
+            if self.searching || self.lookupTicket != nil || self.searchWork != nil {self.refreshAfterSearch=true}
             else {self.scheduleCatalogRefresh()}
         }.store(in:&subscriptions)
         service.$roots.receive(on: DispatchQueue.main).sink { [weak self] in
@@ -269,12 +286,15 @@ final class MijiSearchModel: ObservableObject {
             guard let self, self.searchVisible else { return }
             self.apply(status)
         }.store(in: &subscriptions)
+        service.$indexingPreferences.map(\.retainOffline).removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.onlineOverride=nil
+        }.store(in:&subscriptions)
         service.$indexingPreferences.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.scheduleSearch()
         }.store(in: &subscriptions)
     }
 
-    deinit { searchWork?.cancel(); searchTicket?.cancel(); previewTicket?.cancel(); catalogRefreshWork?.cancel() }
+    deinit { lookupTicket?.cancel(); searchWork?.cancel(); searchTicket?.cancel(); previewTicket?.cancel(); catalogRefreshWork?.cancel() }
 
     var selected: SearchHit? { hits.first { $0.id == selectedID } }
     static func panelHeight(query: String, resultCount: Int) -> CGFloat {
@@ -309,7 +329,8 @@ final class MijiSearchModel: ObservableObject {
         searchPresented = searchVisible
         guard searchVisible != wasVisible else { return }
         if searchVisible { becameVisible(); return }
-        if searching || searchWork != nil { resumeSearchWhenShown = true }
+        if searching || searchWork != nil || lookupTicket != nil { resumeSearchWhenShown = true }
+        lookupTicket?.cancel(); lookupTicket=nil;lookupStatus=nil
         if previewQuery != query {previewTicket?.cancel();previewKey=nil}
         searchWork?.cancel(); searchWork = nil
         searchTicket?.cancel(); searching = false; refreshing = false
@@ -363,7 +384,7 @@ final class MijiSearchModel: ObservableObject {
             guard let self else { return }
             self.catalogRefreshWork = nil
             guard self.searchVisible else { return }
-            if self.searching || self.searchWork != nil { self.refreshAfterSearch = true; return }
+            if self.searching || self.lookupTicket != nil || self.searchWork != nil { self.refreshAfterSearch = true; return }
             self.lastCatalogRefresh = Date()
             self.scheduleSearch(preserveResults: true, namesOnly: true)
         }
@@ -378,6 +399,8 @@ final class MijiSearchModel: ObservableObject {
         searchWork?.cancel(); searchWork = nil
         searchTicket?.cancel(); searching = false; refreshAfterSearch = false
         if !namesOnly { catalogRefreshWork?.cancel(); catalogRefreshWork = nil }
+        lookupTicket?.cancel();lookupTicket=nil;lookupStatus=nil
+        if !sameRequest || !requestedVisible {temporaryResults=[];pendingFileLookup=nil;foldedCount=0}
         refreshing = background
         if !background {
             clearSelectionFeedback()
@@ -400,12 +423,13 @@ final class MijiSearchModel: ObservableObject {
         let recent = browsingRecent
         let typedQuery = recent ? "" : query
         var configuredOptions = SearchOptions(kind: effectiveKind, rootID: rootID, scope: effectiveScope, sort: effectiveSort,
-                                              onlineOnly: !service.indexingPreferences.retainOffline, limit: searchLimit)
+                                              onlineOnly: onlineOnly, limit: searchLimit)
+        configuredOptions.constraints=refinements.bounds()
         if mode == .files { configuredOptions.excludedKind = .application }
         let options = configuredOptions
         let request = [typedQuery, String(describing: mode), options.kind?.rawValue ?? "", rootID ?? "",
                        "\(options.scope)", "\(options.sort)", context?.path ?? "", "\(currentFolderOnly)",
-                       "\(options.onlineOnly)"].joined(separator: "\u{1f}")
+                       "\(options.onlineOnly)",String(describing:options.constraints)].joined(separator: "\u{1f}")
         // A filename refresh keeps the content matches of the same request; without
         // them (or for content-only scope) it has nothing cheaper to offer.
         let cachedSupplementary = namesOnly ? supplementaryCache.flatMap { $0.request == request ? $0.hits : nil } : nil
@@ -425,6 +449,7 @@ final class MijiSearchModel: ObservableObject {
         let typedAt = Date(), reader = searchReader, contentReader = contentReader
         // Capture the already shared engine; do not load, refresh or replace its names.
         let names = engine.names, databaseURL = engine.databaseURL
+        let pendingTemporary = temporaryResults
         let work = DispatchWorkItem { [weak self] in
             guard let self, !ticket.isCancelled else { return }
             self.searchWork = nil; self.searching = true
@@ -432,6 +457,20 @@ final class MijiSearchModel: ObservableObject {
                 do {
                     guard !ticket.isCancelled else { return }
                     let database = try reader.open(databaseURL)
+                    if !pendingTemporary.isEmpty {
+                        // Never keep a one-shot match after the file has changed or left the catalog.
+                        let rows = try database.nameHits(ids:pendingTemporary.map { -$0.id },query:"",cancelled:{ticket.isCancelled})
+                        let current=Dictionary(rows.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
+                        let valid=pendingTemporary.filter{hit in
+                            guard !ticket.isCancelled,let row=current[-hit.id], row.path == hit.path, row.root.isOnline,
+                                  row.file.contentState != "done", let sig=try? FileSignature.read(URL(fileURLWithPath:row.path)) else {return false}
+                            return sig.matches(hit.file)
+                        }
+                        DispatchQueue.main.async {
+                            guard let self,!ticket.isCancelled,self.searchTicket === ticket else{return}
+                            self.temporaryResults=valid
+                        }
+                    }
                     var first: [SearchHit] = []
                     if options.scope != .content {
                         for plan in plans {
@@ -541,11 +580,22 @@ final class MijiSearchModel: ObservableObject {
         return SearchResultMerger.merge(nameResults: unique(names), contentResults: unique(extra), scope: options.scope, sort: options.sort, limit: options.limit, query: query)
     }
 
-    private func publish(_ result: [SearchHit], ticket: MijiSearchTicket, elapsed: Double?, finished: Bool, preserveResults: Bool, limited: Bool = false) {
+    private func publish(_ raw: [SearchHit], ticket: MijiSearchTicket, elapsed: Double?, finished: Bool, preserveResults: Bool, limited: Bool = false, grouped:[SearchHit]?=nil) {
         guard !ticket.isCancelled, searchVisible, searchTicket === ticket, ticket.snapshot == currentSnapshot else { return }
         // A catalog refresh commits one complete result set. Its name-only phase
         // must not remove a selected content hit while supplementary work is pending.
         guard !preserveResults || finished else { return }
+        if refinements.fold, finished, grouped == nil, raw.count > 1, let url=searchDatabaseURL {
+            contentQueue.async { [weak self] in
+                guard !ticket.isCancelled else{return}
+                let visible=(try? SearchDatabase(url:url,readOnly:true).folded(raw,cancelled:{ticket.isCancelled})) ?? raw
+                DispatchQueue.main.async {self?.publish(raw,ticket:ticket,elapsed:elapsed,finished:true,preserveResults:preserveResults,limited:limited,grouped:visible)}
+            }
+            return
+        }
+        let ranked=grouped ?? raw
+        if finished {foldedCount=raw.count-ranked.count}
+        let result=temporaryResults.isEmpty ? ranked : combine(ranked,with:temporaryResults)
         let previousSelection = selected
         hits = result; searching = !finished; displayedSnapshot = ticket.snapshot
         refreshing = ticket.background && !finished
@@ -559,7 +609,93 @@ final class MijiSearchModel: ObservableObject {
         if !result.contains(where: { $0.id == selectedID }) { selectedID = result.first?.id }
         let keepPreview = ticket.background && previousSelection.map { selectedID == $0.id && isCurrentResult($0) } == true
         loadPreview(keepingCurrentPreview: keepPreview)
-        if finished, refreshAfterSearch { refreshAfterSearch = false; scheduleCatalogRefresh() }
+        if finished, let target=pendingFileLookup {
+            pendingFileLookup=nil
+            beginLookup(target)
+        // The first roots notification can reschedule a just-typed query while
+        // preserving rows. Only a refresh of a completed request is background.
+        } else if finished,!ticket.background, effectiveScope != .name,canLookup,
+            (result.count<8 || limited),result.count<searchLimit,preferences.documents,
+            effectiveKind == nil || effectiveKind == .document || effectiveKind == .code {
+            beginLookup()
+        }
+        if finished, lookupTicket == nil,refreshAfterSearch { refreshAfterSearch = false; scheduleCatalogRefresh() }
+    }
+
+    private func combine(_ ranked: [SearchHit], with extra: [SearchHit]) -> [SearchHit] {
+        var paths = Set(ranked.map(\.path))
+        let all = ranked + extra.filter { paths.insert($0.path).inserted }
+        if sort == .relevance { return Array(all.prefix(searchLimit)) }
+        return SearchResultMerger.merge(nameResults:[],contentResults:all,scope:.content,sort:sort,limit:searchLimit)
+    }
+
+    /// Keep indexed results actionable. Only a settled, sparse query gets a
+    /// low-priority read, and a refresh of the same query never starts a loop.
+    func beginLookup(_ url: URL? = nil) {
+        guard canLookup, let indexURL = searchDatabaseURL, searchVisible else { return }
+        lookupTicket?.cancel()
+        let ticket = MijiSearchTicket(snapshot:currentSnapshot)
+        lookupTicket = ticket
+        let options: SearchOptions = {
+            var value = SearchOptions(kind:effectiveKind,rootID:rootID,scope:scope == .all ? .all : .content,sort:sort,limit:500)
+            value.constraints = refinements.bounds()
+            return value
+        }()
+        let folder=currentFolderOnly ? context?.standardizedFileURL.path : nil
+        let preferences = self.preferences, text = query, existing = hits, limited = searchLimited, engine = service.engine?.names
+        lookupStatus = "正在检查未收录的文本…"
+        let delay = url == nil ? max(0,0.45 - Date().timeIntervalSince(searchTicket?.startedAt ?? ticket.startedAt)) : 0
+        lookupQueue.asyncAfter(deadline:.now()+delay) { [weak self] in
+            guard !ticket.isCancelled else { return }
+            do {
+                let reader = try SearchDatabase(url:indexURL,readOnly:true)
+                let value = try ContentLookup.run(query:text,database:reader,options:options,nameEngine:engine,fileURL:url,preferences:preferences,
+                    continueIndexed:limited,existing:existing,absoluteFolder:folder,cancelled:{ticket.isCancelled},progress:{ progress in
+                        DispatchQueue.main.async { self?.presentLookup(progress,ticket:ticket,finished:false) }
+                    })
+                DispatchQueue.main.async { self?.presentLookup(value,ticket:ticket,finished:true) }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self,self.lookupTicket === ticket,!ticket.isCancelled else { return }
+                    self.searchLimited = true; self.lookupStatus = nil; self.lookupTicket = nil
+                    if url != nil { self.message = error.localizedDescription }
+                    self.finishLookup()
+                }
+            }
+        }
+    }
+
+    private func presentLookup(_ value: LookupProgress,ticket:MijiSearchTicket,finished:Bool) {
+        guard lookupTicket === ticket,!ticket.isCancelled,searchVisible,ticket.snapshot==currentSnapshot else { return }
+        if !value.matches.isEmpty {
+            let previous = selectedID
+            temporaryResults = value.matches
+            hits = combine(hits.filter{$0.id>0},with:value.matches)
+            if previous == nil || !hits.contains(where:{$0.id == previous}) { selectedID = hits.first?.id }
+            if selectedID == previous, (selectedID ?? 0)<0 {loadPreview()}
+            if firstBatchMilliseconds == nil { firstBatchMilliseconds = Date().timeIntervalSince(ticket.startedAt)*1000 }
+        }
+        if finished {
+            if value.limited || value.partial > 0 || value.unavailable > 0 { searchLimited = true }
+            if !value.matches.isEmpty { completedMilliseconds = Date().timeIntervalSince(ticket.startedAt)*1000 }
+            lookupTicket = nil; lookupStatus = nil
+            finishLookup()
+        } else { lookupStatus = "正在检查未收录的文本 · \(value.checked) 份" }
+    }
+    private func finishLookup() {
+        if refreshAfterSearch {refreshAfterSearch=false;scheduleCatalogRefresh()}
+    }
+    func retryContent(_ file:FileRecord?, completion:((String)->Void)?=nil) {
+        service.retryContent(file){[weak self] note in
+            if let completion {completion(note)} else {self?.message=note}
+        }
+    }
+    func lookupOnce(_ url:URL,query text:String) {
+        selectMode(.all);resetInterfaceFilters();scope = .content
+        query=text
+        guard canLookup else {message="请输入正文关键词";return}
+        pendingFileLookup=url
+        scheduleSearch()
     }
 
     func setPreviewVisible(_ visible:Bool) {previewEnabled=visible}
@@ -587,9 +723,10 @@ final class MijiSearchModel: ObservableObject {
         let resolveLocalURL=localPreviewURL
         previewQueue.async { [weak self] in
             guard !ticket.isCancelled else{return}
-            let content=try? reader.open(url).storedContent(fileID:hit.id)
+            let content=hit.id<0 ? nil : try? reader.open(url).storedContent(fileID:hit.id)
             var resolution=MijiPreviewResolver.resolve(hit:hit,content:content,query:query,cancelled:{ticket.isCancelled})
             guard !ticket.isCancelled else{return}
+            if hit.id<0 {resolution.text=hit.snippet;resolution.line=hit.temporaryLine}
             let localURL=resolveLocalURL(hit)
             if (hit.file.kind == .code || hit.file.fileExtension.lowercased()=="pdf"),let url=localURL,
                let signature=try? FileSignature.read(url),!signature.matches(hit.file) {
@@ -621,7 +758,7 @@ final class MijiSearchModel: ObservableObject {
         selectFile(hits[min(max(current + step, 0), hits.count - 1)].id)
     }
     private func makeSnapshot(generation: UInt64) -> MijiSearchSnapshot {
-        MijiSearchSnapshot(generation:generation,mode:mode,query:query,kind:effectiveKind,rootID:rootID,scope:effectiveScope,sort:effectiveSort,onlineOnly:onlineOnly,limit:searchLimit,contextPath:context?.standardizedFileURL.path,currentFolderOnly:currentFolderOnly,rootPaths:rootPaths)
+        MijiSearchSnapshot(refinements:refinements,generation:generation,mode:mode,query:query,kind:effectiveKind,rootID:rootID,scope:effectiveScope,sort:effectiveSort,onlineOnly:onlineOnly,limit:searchLimit,contextPath:context?.standardizedFileURL.path,currentFolderOnly:currentFolderOnly,rootPaths:rootPaths)
     }
     var searchStatus: MijiSearchStatus {
         MijiSearchStatus(phase:searchPhase,count:displayedSnapshot == currentSnapshot ? hits.count : 0,
@@ -634,6 +771,10 @@ final class MijiSearchModel: ObservableObject {
         if let rootID { result.append(MijiSearchFilter(id:.root,label:roots.first { $0.id == rootID }?.name ?? "指定位置")) }
         if scope != .all { result.append(MijiSearchFilter(id:.scope,label:scope == .name ? "仅文件名" : "仅内容")) }
         if sort != .relevance { result.append(MijiSearchFilter(id:.sort,label:sort == .modified ? "最近修改" : sort == .size ? "按大小" : "按名称")) }
+        if let dir=refinements.directory {result.append(.init(id:.directory,label:(dir as NSString).lastPathComponent))}
+        if refinements.date != .any {result.append(.init(id:.date,label:refinements.date.rawValue))}
+        if refinements.size != .any {result.append(.init(id:.size,label:refinements.size.rawValue))}
+        if refinements.fold {result.append(.init(id:.fold,label:foldedCount>0 ? "已折叠 \(foldedCount) 份":"折叠相同正文"))}
         if onlineOnly { result.append(MijiSearchFilter(id:.onlineOnly,label:"仅在线")) }
         if currentFolderOnly { result.append(MijiSearchFilter(id:.currentFolder,label:"当前目录")) }
         return result
@@ -644,13 +785,17 @@ final class MijiSearchModel: ObservableObject {
         case .root: rootID=nil
         case .scope: scope = .all
         case .sort: sort = .relevance
+        case .date: refinements.date = .any
+        case .size: refinements.size = .any
+        case .directory: refinements.directory=nil
+        case .fold: refinements.fold=false
         case .currentFolder: currentFolderOnly=false
         case .onlineOnly: onlineOnly=false
         }
     }
     func resetInterfaceFilters() {
         if mode == .files { fileKind = nil } else { kind = nil }; rootID=nil; scope = .all; sort = .relevance; currentFolderOnly=false
-        if onlineOnly { onlineOnly=false }
+        refinements=Refinements(); onlineOnly=false
     }
     private static func volumeName(_ root: IndexedRoot) -> String {
         let parts=URL(fileURLWithPath:root.path).pathComponents
@@ -747,7 +892,7 @@ final class MijiSearchModel: ObservableObject {
         case .revealInFinder: NSWorkspace.shared.activateFileViewerSelecting([url])
         case .open, .openAtLine:
             let history = service.engine?.names.openHistory
-            searchQueue.async { history?.record(hit.id) }
+            if hit.id>0 {searchQueue.async { history?.record(hit.id) }}
             if hit.file.kind == .code, let line=line ?? (hit.id == selectedID ? previewLine : nil), MijiCodeFileOpener.open(url,line:line) { onDismiss(); return }
             onDismiss(); FileOpenRouter.open(url)
         case .quickLook: NotificationCenter.default.post(name:.dirDeskShowSuperPreview,object:url)

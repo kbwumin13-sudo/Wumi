@@ -94,6 +94,7 @@ public struct SearchOptions: Sendable {
     public var sort: SearchSort
     public var onlineOnly: Bool
     public var limit: Int
+    public var constraints = SearchConstraints()
     public var excludedKind: FileKind? = nil
     public init(kind: FileKind? = nil, rootID: String? = nil, scope: SearchScope = .all, sort: SearchSort = .relevance, onlineOnly: Bool = false, limit: Int = 300) { self.kind=kind; self.rootID=rootID; self.scope=scope; self.sort=sort; self.onlineOnly=onlineOnly; self.limit=limit }
 }
@@ -105,6 +106,7 @@ public struct SearchHit: Identifiable, Sendable {
     public var matchedIn: String
     public var labels: String
     /// Bounded body evidence: 0 none, 1 mention, 2 nearby terms, 3 focused opening.
+    public var temporaryLine: Int?
     public var contentRelevance: Int = 0
     public var path: String { URL(fileURLWithPath: root.path).appendingPathComponent(file.relativePath).path }
     public init(file: FileRecord, root: IndexedRoot, snippet: String = "", matchedIn: String = "文件名", labels: String = "", contentRelevance: Int = 0) { self.contentRelevance=contentRelevance; self.file=file; self.root=root; self.snippet=snippet; self.matchedIn=matchedIn; self.labels=labels }

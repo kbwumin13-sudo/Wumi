@@ -165,7 +165,21 @@ extension WorkspaceController {
         Task.detached(priority: .userInitiated) {
             let result = Result { try ArchiveService.create(from: sources, to: destination, options: options, isCancelled: { cancel?.isCancelled ?? false }) }
             await MainActor.run {
-                if let id = activity?.id { self.appDelegate?.operations.endActivity(id) }
+                if let id = activity?.id {
+                    self.appDelegate?.operations.endActivity(id)
+                    if options.password == nil {
+                        OperationLog.shared.archive(id, result) { [weak self] in
+                            self?.createArchive(sources, destination: destination, options: options)
+                        }
+                    } else {
+                        // Never retain a password in the session task list.
+                        OperationLog.shared.archive(id, result) { [weak self] in
+                            let items = sources.compactMap { DirectoryLoader.item(at:$0) }
+                            guard items.count == sources.count else { self?.presentError(L("Selection changed. Select again.")); return }
+                            self?.showArchiveCreation(items)
+                        }
+                    }
+                }
                 switch result {
                 case .failure(ArchiveError.cancelled):
                     self.activePane.operationMessage = nil

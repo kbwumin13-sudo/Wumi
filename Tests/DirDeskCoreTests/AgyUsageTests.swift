@@ -30,6 +30,35 @@ final class AgyUsageTests: XCTestCase {
         Data(body.replacingOccurrences(of: "SUCCESS", with: "ERROR").utf8), at: timestamp,
         login: "a"))
   }
+  func testUnifiedAndLegacyLoginMarkersStaySeparate() async throws {
+    let metadata = Data(#""mdat"<timedate>="same""#.utf8)
+    let unified = try await AgyUsage.loginMarker { account in
+      XCTAssertEqual(account, "antigravity-unified")
+      return metadata
+    }
+    let legacy = try await AgyUsage.loginMarker { account in
+      if account == "antigravity-unified" { throw AgyUsage.Failure.login }
+      XCTAssertEqual(account, "antigravity")
+      return metadata
+    }
+    XCTAssertNotEqual(unified, legacy)
+  }
+
+  func testMarkerFailureDoesNotSilentlyChangeAccounts() async throws {
+    for failure in [AgyUsage.Failure.timeout, .login, .invalid] {
+      do {
+        _ = try await AgyUsage.loginMarker { account in
+          if failure != .login { XCTAssertEqual(account, "antigravity-unified") }
+          if failure == .invalid { return Data() }
+          throw failure
+        }
+        XCTFail("Expected missing or unreadable metadata to fail")
+      } catch let error as AgyUsage.Failure {
+        XCTAssertEqual(error, failure)
+      }
+    }
+  }
+
   func testRealUsageCommand() async throws {
     guard ProcessInfo.processInfo.environment["WUMI_VERIFY_AGY"] == "1" else {
       throw XCTSkip("Requires an existing signed-in agy installation")

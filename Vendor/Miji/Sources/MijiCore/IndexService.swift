@@ -20,6 +20,7 @@ public struct IndexingPreferences: Codable, Sendable, Equatable {
     public var retainOffline = true
     public var includeHidden = true
     public var excludeDevelopmentCaches = false
+    public var contentFolders: [String: [String]] = [:]
     public var smartContentFiltering = true
     public var autoAddExternal = true
     public var ignoredExternalVolumes: [String] = []
@@ -33,6 +34,7 @@ public struct IndexingPreferences: Codable, Sendable, Equatable {
         retainOffline = try values.decodeIfPresent(Bool.self, forKey: .retainOffline) ?? true
         includeHidden = try values.decodeIfPresent(Bool.self, forKey: .includeHidden) ?? true
         excludeDevelopmentCaches = try values.decodeIfPresent(Bool.self, forKey: .excludeDevelopmentCaches) ?? false
+        contentFolders = try values.decodeIfPresent([String:[String]].self, forKey:.contentFolders) ?? [:]
         smartContentFiltering = try values.decodeIfPresent(Bool.self, forKey: .smartContentFiltering) ?? true
         autoAddExternal = try values.decodeIfPresent(Bool.self, forKey: .autoAddExternal) ?? true
         ignoredExternalVolumes = try values.decodeIfPresent([String].self, forKey: .ignoredExternalVolumes) ?? []
@@ -220,6 +222,14 @@ public final class IndexService: @unchecked Sendable {
     private func locked<T>(_ block: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try block() }
     public func configure(_ preferences: IndexingPreferences) {
         let rescan=locked { () -> Bool in
+            let old = self.preferences.contentFolders
+            for (root, folders) in preferences.contentFolders where old[root] != folders {
+                let added = folders.filter { !(old[root] ?? []).contains($0) }
+                if !added.isEmpty {
+                    enqueueScopes(added,rootID:root)
+                    hasUncheckpointedScopes=true
+                }
+            }
             let changed=self.preferences.includeHidden != preferences.includeHidden
                 || self.preferences.excludeDevelopmentCaches != preferences.excludeDevelopmentCaches
                 || self.preferences.smartContentFiltering != preferences.smartContentFiltering
@@ -372,6 +382,8 @@ public final class IndexService: @unchecked Sendable {
         do {
             let before=try database.roots()
             try action(database)
+            // Explicit retries can make older IDs pending below the cached cursor.
+            pendingLowerBounds.removeAll()
             let after=try database.roots()
             // A disabled root has no active watcher. Re-enabling it must
             // reconcile changes made while it was outside the stream.
@@ -464,7 +476,8 @@ public final class IndexService: @unchecked Sendable {
     /// Restore before dispatching priority work, so even the first exact
     /// change after relaunch is protected from its parent traversal's prune.
     private func restoreTraversals(_ roots: [IndexedRoot], preferences prefs: IndexingPreferences) throws {
-        let options = ScanOptions(includeHidden: prefs.includeHidden, excludeDevelopmentCaches: prefs.excludeDevelopmentCaches)
+        var options = ScanOptions(includeHidden: prefs.includeHidden, excludeDevelopmentCaches: prefs.excludeDevelopmentCaches, smartContentFiltering: prefs.smartContentFiltering)
+        options.contentFolders = prefs.contentFolders
         for root in roots where root.enabled && root.isOnline {
             guard let records = locked({ state.roots[root.id]?.progress }) else { continue }
             for (scope, record) in records where scanSessions[root.id]?[scope] == nil {
@@ -975,7 +988,7 @@ public final class IndexService: @unchecked Sendable {
                 freshContent.removeValue(forKey:key)
                 continue
             }
-            if !ContentIndexPolicy.shouldExtractContent(rootPath:root.path,relativePath:file.relativePath,name:file.name,fileExtension:file.fileExtension,kind:file.kind,size:file.size,smartFiltering:preferences.smartContentFiltering) {
+            if !ContentIndexPolicy.shouldExtractContent(rootPath:root.path,relativePath:file.relativePath,name:file.name,fileExtension:file.fileExtension,kind:file.kind,size:file.size,smartFiltering:preferences.smartContentFiltering,includedFolders:preferences.contentFolders[root.id]) {
                 try database.skipPendingContent(file:file)
                 freshContent.removeValue(forKey:key)
                 continue
@@ -1007,7 +1020,7 @@ public final class IndexService: @unchecked Sendable {
                     firstPage=false
                 }
                 for row in pending where freshContent[ContentPath(rootID:root.id,path:row.relativePath)] == nil {
-                    if ContentIndexPolicy.shouldExtractContent(rootPath:root.path,relativePath:row.relativePath,name:row.name,fileExtension:row.fileExtension,kind:row.kind,size:row.size,smartFiltering:preferences.smartContentFiltering) {
+                    if ContentIndexPolicy.shouldExtractContent(rootPath:root.path,relativePath:row.relativePath,name:row.name,fileExtension:row.fileExtension,kind:row.kind,size:row.size,smartFiltering:preferences.smartContentFiltering,includedFolders:preferences.contentFolders[root.id]) {
                         freshRuns[lane]=0
                         return (root,row)
                     }
@@ -1100,7 +1113,7 @@ public final class IndexService: @unchecked Sendable {
             let content=try extractor(url,{ self.claimCancelled(claim) })
             guard !claimCancelled(claim) else {return (.interrupted,nil)}
             guard stamp(url) == before, try FileSignature.read(url).matches(claim.file) else {return (.changed,before)}
-            let raw=try JSONEncoder().encode(content)
+            let raw=try ContentCodec.encode(content)
             if let key, content.warning == nil {reuse?.save(raw,for:key)}
             return (.done(raw),before)
         } catch {
@@ -1158,7 +1171,8 @@ public final class IndexService: @unchecked Sendable {
 
     /// Scans one scope to completion, suspension (yielding) or abandonment (power constraints).
     private func scan(scope: String, root: IndexedRoot, preferences prefs: IndexingPreferences, deadline: TimeInterval, maximumItems: Int) throws -> Int {
-        let options=ScanOptions(includeHidden:prefs.includeHidden,excludeDevelopmentCaches:prefs.excludeDevelopmentCaches,smartContentFiltering:prefs.smartContentFiltering)
+        var options = ScanOptions(includeHidden: prefs.includeHidden, excludeDevelopmentCaches: prefs.excludeDevelopmentCaches, smartContentFiltering: prefs.smartContentFiltering)
+        options.contentFolders = prefs.contentFolders
         let session:FileScanSession
         if let live=scanSessions[root.id]?[scope],!live.finished,live.matches(root:root,scope:scope,options:options) {session=live}
         else {

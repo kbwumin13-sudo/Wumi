@@ -841,6 +841,10 @@ private struct ShortcutRow: View {
             let s = try parse(secondary)
             error = nil
             app.update { c in
+                if command == .commandPalette {
+                    c.disabledShortcutCommands.removeAll { $0 == command }
+                    if p == nil && s == nil { c.disabledShortcutCommands.append(command) }
+                }
                 c.shortcuts[command] = p
                 c.secondaryShortcuts[command] = s
             }
@@ -889,6 +893,7 @@ enum ShortcutTitles {
         case .reopenClosedTab: return L("Reopen Closed Tab")
         case .editPath: return L("Edit Path")
         case .search: return L("Search")
+        case .commandPalette: return L("Command Palette")
         case .globalQuickSearch: return L("Miji Search")
         case .navigateBack: return L("Back")
         case .navigateForward: return L("Forward")

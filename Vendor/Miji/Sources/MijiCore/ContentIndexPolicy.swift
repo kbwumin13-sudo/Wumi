@@ -83,10 +83,14 @@ public enum ContentIndexPolicy {
     /// Returns whether a scanned file should be queued for content/OCR extraction.
     public static func shouldExtractContent(rootPath: String, relativePath: String, name: String,
                                             fileExtension: String, kind: FileKind, size: Int64,
-                                            smartFiltering: Bool = true) -> Bool {
+                                            smartFiltering: Bool = true, includedFolders: [String]? = nil) -> Bool {
         guard kind == .image || kind == .document || kind == .code else { return false }
         guard smartFiltering else { return true }
 
+        // Explicit directory rules never relax extraction hard limits.
+        if let includedFolders, includedFolders.contains(where: { relativePath.hasPrefix($0 + "/") }) {
+            return size <= ExtractionLimits.textBytes || kind == .image || (kind == .document && !dataExtensions.contains(fileExtension.lowercased()) && !["txt","log"].contains(fileExtension.lowercased()))
+        }
         let parts = relativePath.split(separator: "/")
         for part in parts {
             if skippedDirectorySegments.contains(String(part)) { return false }

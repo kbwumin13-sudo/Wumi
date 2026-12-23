@@ -137,7 +137,10 @@ struct MijiSearchView: View {
         case .scope: return model.scope == .content ? "doc.text.magnifyingglass" : "doc"
         case .sort: return "arrow.up.arrow.down"
         case .onlineOnly: return "externaldrive.badge.checkmark"
-        case .currentFolder: return "folder"
+        case .currentFolder, .directory: return "folder"
+        case .date: return "calendar"
+        case .size: return "internaldrive"
+        case .fold: return "square.stack"
         case .kind: return model.kind?.symbol ?? "doc"
         }
     }
@@ -148,7 +151,7 @@ struct MijiSearchView: View {
             if model.context != nil {
                 Picker("查找位置", selection: $model.currentFolderOnly) { Text("这台 Mac").tag(false); Text("当前目录").tag(true) }
             }
-            Toggle("仅在线", isOn: Binding(get: { model.onlineOnly }, set: { model.onlineOnly = $0 }))
+            MijiRefinementMenu(model:model)
             Picker("搜索范围", selection: $model.scope) {
                 Text("全部").tag(SearchScope.all); Text("文件名").tag(SearchScope.name); Text("内容").tag(SearchScope.content)
             }

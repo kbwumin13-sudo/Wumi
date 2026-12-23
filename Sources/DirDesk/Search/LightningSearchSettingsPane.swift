@@ -170,6 +170,8 @@ private struct MijiIndexSettings: View {
             Toggle(L("Index document contents on external volumes"), isOn: preference(\.externalDocuments))
             Toggle(L("Recognize image text on external volumes"), isOn: preference(\.externalImages))
             Toggle(L("Show indexed files from offline volumes"), isOn: preference(\.retainOffline))
+            Toggle("智能过滤系统、缓存和机器日志正文",isOn:preference(\.smartContentFiltering))
+            CoverageSettings()
             ForEach(service.roots) { root in
                 HStack(spacing: 8) {
                     Toggle(isOn: Binding(get: { root.enabled }, set: { service.setRootEnabled(id: root.id, enabled: $0) })) {

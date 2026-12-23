@@ -51,7 +51,16 @@ struct ResultPreviewPane: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(hit.file.name).font(.system(size: 17, weight: .semibold))
                         .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-                    Text(metadata(hit)).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing:6) {
+                        Text(metadata(hit)).lineLimit(1)
+                        if hit.id > 0 && hit.file.contentCandidate {
+                            Button { model.inspectResult(hit) } label: {
+                                if hit.file.contentState == "skipped" { Text("仅文件名") }
+                                else { Image(systemName:"info.circle") }
+                            }.buttonStyle(.plain).help(hit.file.coverageLabel)
+                                .accessibilityLabel("检查索引，" + hit.file.coverageLabel)
+                        }
+                    }.font(.system(size:12)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }
@@ -193,7 +202,7 @@ struct ResultPreviewPane: View {
 
     private func textContent(_ hit: SearchHit) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("已索引内容").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Text(hit.file.contentState == "temporary" ? "临时预览 · 未写入索引" : "已索引内容").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
             ScrollView(hit.file.kind == .code ? [.horizontal, .vertical] : .vertical) {
                 Text(mijiHighlightedPreview(model.previewText, query: model.query))
                     .font(hit.file.kind == .code ? .system(size: 12, design: .monospaced) : .system(size: 13))

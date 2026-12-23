@@ -13,9 +13,18 @@ enum LightningSearchPresenter {
     ///   - scope: the active pane's folder, offered as the Current Folder scope.
     ///   - workspace: the folders of the current workspace, offered as the Current Workspace scope.
     ///   - openHandler: `reveal == true` goes to the item's location; `false` opens it.
-    static func show(scope: URL?, workspace: [URL], openHandler: @escaping (URL, _ reveal: Bool) -> Void) {
+    static func show(scope: URL?, workspace: [URL], rule: SmartRule? = nil, openHandler: @escaping (URL, _ reveal: Bool) -> Void) {
         LightningSearchService.shared.ensureStarted()
-        if let reusable = controllers.last(where: { !$0.model.isPinned && !$0.isClosed }) {
+        if let rule, let existing = controllers.last(where: { !$0.isClosed && $0.model.savedRule?.id == rule.id }) {
+            var current = existing.model.ruleDraft()
+            current?.widths = rule.widths
+            if current == rule {
+                existing.model.scheduleSearch(immediately: true)
+                existing.present(cascadingFrom: nil)
+                return
+            }
+        }
+        if rule == nil, let reusable = controllers.last(where: { !$0.model.isPinned && !$0.isClosed && $0.model.savedRule == nil }) {
             reusable.model.updateContext(currentFolder: scope, workspace: workspace, openHandler: openHandler)
             reusable.present(cascadingFrom: nil)
             return
@@ -32,6 +41,7 @@ enum LightningSearchPresenter {
             return
         }
         let model = LightningSearchModel(currentFolder: scope, workspace: workspace, openHandler: openHandler)
+        if let rule { model.restore(rule) }
         let controller = LightningSearchWindowController(model: model)
         let previous = controllers.last?.window
         controllers.append(controller)
@@ -86,6 +96,13 @@ final class LightningSearchWindowController: NSWindowController, NSWindowDelegat
         window.contentView = NSHostingView(rootView: LightningSearchView(model: model))
         window.setFrame(NSRect(origin: window.frame.origin, size: Self.defaultSize), display: false)
         model.window = window
+        model.$savedRule.sink { [weak window] rule in
+            window?.title = rule.map { $0.name + " · " + L("Advanced Search") } ?? L("Advanced Search")
+        }.store(in: &cancellables)
+        NotificationCenter.default.publisher(for:.dirDeskLanguageChanged).sink { [weak self] _ in
+            guard let self else {return}
+            self.window?.title = self.model.savedRule.map { $0.name + " · " + L("Advanced Search") } ?? L("Advanced Search")
+        }.store(in:&cancellables)
         model.$isPinned.removeDuplicates().sink { [weak self] pinned in self?.applyPin(pinned) }.store(in: &cancellables)
         model.$showsAdvanced.removeDuplicates().dropFirst().sink { [weak self] shows in self?.showAdvanced(shows) }
             .store(in: &cancellables)

@@ -22,7 +22,7 @@ Codex 每轮最多读取当天 64 份记录、每份最多 24 MiB、合计 48 Mi
 
 ### Antigravity 自动更新
 
-Wumi 采用 [Syrtis 2.13.2 的默认读取路线](https://github.com/Nanako0129/syrtis/blob/v2.13.2/crates/tb_core_ffi/src/agent_antigravity.rs)。开启 Agent 活动后，从受信安装位置寻找 Google 签名的 agy，仅检查钥匙串登录项的变更日期，不读取密码。命令是 agy --print /usage --output-format json --print-timeout 30s。它读取 agy 当前登录账户的额度，不创建模型任务。该输出不携带可验证的用户身份，不能据此保证与任意桌面登录相同。桌面任务状态和今日用量仍各自从桌面端元数据获取。
+Wumi 采用 [Syrtis 2.13.2 的默认读取路线](https://github.com/Nanako0129/syrtis/blob/v2.13.2/crates/tb_core_ffi/src/agent_antigravity.rs)。开启 Agent 活动后，从受信安装位置寻找 Google 签名的 agy，仅检查钥匙串登录项的变更日期，不读取密码。命令是 `agy usage --json`，优先检查统一登录条目，仅在条目不存在时回退旧条目。它读取 agy 当前登录账户的额度，不创建模型任务。该输出不携带可验证的用户身份，不能据此保证与任意桌面登录相同。桌面任务状态和今日用量仍各自从桌面端元数据获取。
 
 首次启动、唤醒后需要刷新时及每三分钟检查刷新，关闭面板仍生效。右上角手动刷新有八秒防连点，相同请求不并发。35 秒超时或短暂错误时保留上次时间和数值，45 秒后最多再试一次。未登录、登录切换、CLI 不可用分别提示。登录标记或重置时间变化会隔离趋势记录，关闭 Agent 活动停止计时并撤销查询。未返回重置时间的模型池仅展示余量，不推算截止时刻。
 

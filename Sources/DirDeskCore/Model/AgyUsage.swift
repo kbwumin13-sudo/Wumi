@@ -255,7 +255,7 @@ public struct AgyUsage: Sendable {
     let before = try await marker()
     guard signedCLI(url) else { throw Failure.unavailable }
     let bytes = try await run(
-      url, ["--print", "/usage", "--output-format", "json", "--print-timeout", "30s"], limit: 35)
+      url, ["usage", "--json"], limit: 35)
     let after = try await marker()
     guard before == after else { throw Failure.changed }
     return try parse(bytes, at: Date(), login: after)
@@ -279,18 +279,28 @@ public struct AgyUsage: Sendable {
     return SecStaticCodeCheckValidity(binary, flags, requirement) == errSecSuccess
   }
   private static func marker() async throws -> String {
-    let raw: Data
-    do {
-      raw = try await run(
+    try await loginMarker { account in
+      try await run(
         URL(fileURLWithPath: "/usr/bin/security"),
-        ["find-generic-password", "-s", "gemini", "-a", "antigravity"], limit: 3)
-    } catch { throw Failure.login }
-    guard
-      let line = String(decoding: raw, as: UTF8.self).split(separator: "\n").first(where: {
+        ["find-generic-password", "-s", "gemini", "-a", account], limit: 3)
+    }
+  }
+
+  static func loginMarker(read: (String) async throws -> Data) async throws -> String {
+    // agy 1.6.2 uses a unified entry. Only fall back on an absent item.
+    for account in ["antigravity-unified", "antigravity"] {
+      let raw: Data
+      do {
+        raw = try await read(account)
+      } catch Failure.login {
+        continue
+      }
+      guard let line = String(decoding: raw, as: UTF8.self).split(separator: "\n").first(where: {
         $0.contains("\"mdat\"<timedate>")
-      })
-    else { throw Failure.login }
-    return String(line)
+      }) else { throw Failure.invalid }
+      return account + ":" + line
+    }
+    throw Failure.login
   }
   private static func run(_ url: URL, _ args: [String], limit: TimeInterval) async throws -> Data {
     try Task.checkCancellation()
@@ -323,6 +333,9 @@ public struct AgyUsage: Sendable {
         }
         if count < 0 && errno != EAGAIN && errno != EINTR { throw Failure.offline }
         if !process.isRunning {
+          if url.path == "/usr/bin/security", process.terminationStatus == 44 {
+            throw Failure.login // errSecItemNotFound
+          }
           guard process.terminationStatus == 0 else { throw Failure.offline }
           return data
         }

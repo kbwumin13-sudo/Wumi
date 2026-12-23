@@ -1,8 +1,14 @@
-# Wumi 1.5
+# Wumi 1.6.0
 
-[中文](README.md) · [Download for Apple Silicon](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-arm64.dmg) · [Download the 23-second demo](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-demo.mp4) · [Release notes](docs/releases/v1.5.0.md)
+[中文](README.md) · [Download for Apple Silicon](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.6.0/Wumi-1.6.0-arm64.dmg) · [Watch the 1.5 session demo](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-demo.mp4) · [Release notes](docs/releases/v1.6.0.md)
 
 Wumi is a native macOS file manager. Keep related folders in a project, preview documents side by side, and collect files from different locations before dragging them out as a batch.
+
+## Find, review and export
+
+Embedded [Miji 1.5.0](https://github.com/kbwumin13-sudo/miji/releases/tag/v1.5.0) adds date, size and folder filters, saved searches, grouping by indexed content and a bounded fallback for local text. Temporary matches are labeled and never persisted. Wumi keeps its index host and advanced Boolean search.
+
+Save a Smart Folder from Advanced Search, check Recent Changes from the project bar, or press **⇧⌘P** to find a command. Link two panes or compare folders and sync selected changes. Check names, missing files and reviewed versions before exporting a folder or ZIP. File Operations lists failures and retry actions. The six new workflows support ten languages. Miji retains its Chinese search interface.
 
 [![Session names, an expanding menu bar panel and automatic folder matching](docs/assets/wumi-1.5-motion.gif)](https://github.com/kbwumin13-sudo/Wumi/releases/download/v1.5.0/Wumi-1.5.0-demo.mp4)
 
@@ -45,7 +51,7 @@ The first two measurements describe stalls in isolated AppKit previews. The last
 
 ## Install or build
 
-Requires macOS 15 or later on Apple Silicon. Verify the downloaded image with `shasum -a 256 -c Wumi-1.5.0-arm64.dmg.sha256`, then drag Wumi to Applications. The public build is ad-hoc signed and has not been notarized by Apple.
+Requires macOS 15 or later on Apple Silicon. Verify the downloaded image with `shasum -a 256 -c Wumi-1.6.0-arm64.dmg.sha256`, then drag Wumi to Applications. The public build is ad-hoc signed and has not been notarized by Apple.
 
 To build locally, install Xcode with Swift 6.2 or later and `rustc`, then run `scripts/build-app.sh release` and open `build/Wumi.app`. Install Homebrew zstd before building for compressed DeepSeek logs.
 

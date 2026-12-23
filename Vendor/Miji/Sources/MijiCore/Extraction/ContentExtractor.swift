@@ -13,6 +13,8 @@ public enum ContentExtractor {
     private static let documents: Set<String> = ["pdf", "docx", "pptx", "xlsx", "ppt", "xls", "html", "htm", "xhtml", "rtf", "rtfd", "doc", "epub", "pages", "numbers", "key", "keynote"]
     private static let iwork: Set<String> = ["pages", "numbers", "key", "keynote"]
 
+    static func isText(_ ext: String) -> Bool { text.contains(ext) }
+
     public static func supports(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
         return url.isFileURL && (images.contains(ext) || text.contains(ext) || documents.contains(ext))

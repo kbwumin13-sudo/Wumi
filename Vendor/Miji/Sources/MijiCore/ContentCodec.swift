@@ -16,6 +16,14 @@ public enum ContentCodec {
     private static let headerBytes = 48
     private static let magic: [UInt8] = [0x4d, 0x4a, 0x43, 0x31]
 
+    // The digest covers the encoded bytes. Stable key order lets identical
+    // extractions share a blob even across workers and process launches.
+    static func encode(_ content: ExtractedContent) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(content)
+    }
+
     public static func digest(_ raw: Data) -> Data { Data(SHA256.hash(data: raw)) }
 
     public static func pack(_ raw: Data) throws -> Data {

@@ -76,6 +76,7 @@ struct LightningSearchHeader: View {
             .frame(width: modeControlWidth)
             .id(model.modeControlRevision)
             .accessibilityIdentifier("LightningSearch.Mode")
+            SmartSaveButton(model: model)
             Button {
                 model.helpTab = .basics
                 model.showsHelp = true
@@ -221,11 +222,36 @@ final class LightningSearchTextField: NSTextField {
 // MARK: - Visual filters
 
 /// Match, Scope, Kind, Tags and Modified on the left; Advanced Search and Reset Filters on the right.
+struct LightningLocationMenu: View {
+    @ObservedObject var model:LightningSearchModel
+    var body:some View{
+            Menu {
+                ForEach(model.scopeChoices, id: \.self) { choice in
+                    Button(LightningFilterBar.title(choice)) { model.scope = choice }
+                }
+                Button(L("Choose Folder…")) { model.chooseFolders() }
+            } label: {
+                Text(model.scopeTitle)
+            }
+            .frame(maxWidth:180)
+            .help(L("This Computer looks through every indexed folder Wumi is allowed to read. A folder scope also looks inside its subfolders."))
+            .accessibilityIdentifier("LightningSearch.Scope")
+    }
+}
+
 struct LightningFilterBar: View {
     @ObservedObject var model: LightningSearchModel
 
     var body: some View {
-        HStack(spacing: 8) {
+        ViewThatFits(in:.horizontal){
+            HStack(spacing:8){ primary; secondary }.fixedSize(horizontal:true,vertical:false)
+            VStack(alignment:.leading,spacing:7){
+                HStack(spacing:8){primary;Spacer(minLength:0)}
+                HStack(spacing:8){secondary}
+            }
+        }
+    }
+    @ViewBuilder private var primary:some View {
             Picker(L("Match"), selection: $model.visual.textTarget) {
                 Text(L("Name")).tag(LightningVisualTextTarget.name)
                 Text(L("File Contents")).tag(LightningVisualTextTarget.contents)
@@ -234,17 +260,7 @@ struct LightningFilterBar: View {
             .fixedSize()
             .help(model.visual.textTarget == .name ? L("Search File Names") : L("Search File Contents"))
             .accessibilityIdentifier("LightningSearch.Match")
-            Menu {
-                ForEach(model.scopeChoices, id: \.self) { choice in
-                    Button(Self.title(choice)) { model.scope = choice }
-                }
-                Button(L("Choose Folder…")) { model.chooseFolders() }
-            } label: {
-                Text(model.scopeTitle)
-            }
-            .fixedSize()
-            .help(L("This Computer looks through every indexed folder Wumi is allowed to read. A folder scope also looks inside its subfolders."))
-            .accessibilityIdentifier("LightningSearch.Scope")
+            LightningLocationMenu(model:model)
             LightningFilterButton(title: LF("Type: %@", kindSummary)) { toggle(.kinds) }
                 .popover(isPresented: popoverBinding(.kinds), arrowEdge: .bottom) {
                     LightningKindsPopover(kinds: $model.visual.kinds)
@@ -255,6 +271,8 @@ struct LightningFilterBar: View {
                     LightningTagsPopover(tags: $model.visual.tags)
                 }
                 .accessibilityIdentifier("LightningSearch.Tags")
+    }
+    @ViewBuilder private var secondary:some View {
             Menu {
                 ForEach(Self.datePresets, id: \.self) { preset in
                     Button(Self.title(preset)) { choose(preset) }
@@ -275,8 +293,6 @@ struct LightningFilterBar: View {
             Button(L("Reset Filters")) { model.resetFilters() }
                 .buttonStyle(.plain)
                 .foregroundStyle(model.visual.hasFilters ? Color.accentColor : Color.secondary)
-        }
-        .frame(height: 24)
     }
 
     static let datePresets: [LightningVisualDatePreset] = [.any, .today, .yesterday, .pastWeek, .pastMonth, .thisYear, .custom]
@@ -385,7 +401,7 @@ struct LightningFilterButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Text(title).lineLimit(1)
+                Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth:153).help(title)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -572,6 +588,7 @@ struct LightningExpressionBar: View {
             }
             .toggleStyle(.checkbox)
             Spacer(minLength: 8)
+            LightningLocationMenu(model:model)
             Button(L("Search Expression")) {
                 model.helpTab = .basics
                 model.showsHelp = true

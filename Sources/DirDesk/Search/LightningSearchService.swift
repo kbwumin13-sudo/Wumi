@@ -194,7 +194,7 @@ final class LightningSearchService: ObservableObject {
         host = nil; engine = nil
     }
     private func launch(updateRoots: Bool = false) {
-        guard !ProjectTrial.enabled else { return }
+        guard !ProjectTrial.enabled || (ProjectTrial.phaseOne && Self.isReadOnly) else { return }
         interactionResume?.cancel(); interactionResume = nil
         catalogRefresh?.cancel(); catalogRefresh = nil; pendingContentChange = false
         isStarted = true; indexFlag.set()
@@ -328,6 +328,13 @@ final class LightningSearchService: ObservableObject {
         defaults.set(watched, forKey: Self.watchedFoldersKey)
         defaults.set(ignored, forKey: Self.ignoredFoldersKey)
         if isStarted { launch(updateRoots: true) }
+    }
+
+    func retryContent(_ file:FileRecord?, completion:@escaping (String)->Void) {
+        guard let host else { completion("索引尚未就绪");return }
+        host.retryContent(file) { error in
+            DispatchQueue.main.async { completion(error?.localizedDescription ?? "已请求重新提取，请稍后检查") }
+        }
     }
 
     func updateIndexingPreferences(_ value: IndexingPreferences) {

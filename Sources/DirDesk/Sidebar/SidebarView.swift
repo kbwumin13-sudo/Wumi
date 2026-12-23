@@ -38,6 +38,7 @@ struct SidebarView: View {
                     .padding(.top, 4)
                     .padding(.bottom, 10)
                     .accessibilityIdentifier("Sidebar.Brand")
+                    SmartSidebar()
                     ForEach(preferences.sidebarModuleOrder.filter { !preferences.hiddenSidebarModules.contains($0) }, id: \.self) { module in
                         section(module, preferences: preferences)
                     }

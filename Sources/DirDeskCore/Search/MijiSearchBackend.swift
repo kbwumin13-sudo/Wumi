@@ -107,17 +107,29 @@ public final class MijiSearchBackend: @unchecked Sendable {
                 case let .folder(url): paths=[LightningIndex.canonicalPath(url.path)]
                 case let .folders(urls): paths=LightningIndex.outermost(urls.map {LightningIndex.canonicalPath($0.path)})
                 }
+                // A catalog may record /var while the selected folders resolve to /private/var.
+                // Resolve each online root once, never every candidate row.
+                var aliases: [String: String] = [:]
+                if paths != nil {
+                    for root in roots where root.isOnline {
+                        let real = LightningIndex.canonicalPath(root.path)
+                        if real != root.path { aliases[root.id] = real }
+                    }
+                }
                 var indexedPaths:[String]=[], unindexedPaths:[String]=[]
                 for path in paths ?? [] {
-                    let covered=roots.contains { LightningIndex.isPath(path,inside:$0.path) || path == $0.path }
+                    let covered=roots.contains { LightningIndex.isPath(path,inside:aliases[$0.id] ?? $0.path) }
                         && !ignoredPaths.contains {LightningIndex.isPath(path,inside:$0) || path == $0}
                         && !path.split(separator:"/").contains(where:{["node_modules",".git"].contains(String($0))})
                         && !((try? URL(fileURLWithPath:path).resourceValues(forKeys:[.isPackageKey]).isPackage) ?? false)
                     if covered {indexedPaths.append(path)} else {unindexedPaths.append(path)}
                 }
-                func inScope(_ row: LightningRow) -> Bool {
+                func inScope(_ row: LightningRow, _ record: CatalogRecord) -> Bool {
                     guard paths != nil else {return true}
-                    return indexedPaths.contains {row.path != $0 && LightningIndex.isPath(row.path,inside:$0)}
+                    let path = aliases[record.root.id].map {
+                        URL(fileURLWithPath: $0).appendingPathComponent(record.file.relativePath).path
+                    } ?? row.path
+                    return indexedPaths.contains { path != $0 && LightningIndex.isPath(path,inside:$0) }
                 }
                 var nameMatches:[String:Set<Int64>]=[:]
                 let ordinary=Self.ordinaryTerms(query)
@@ -143,7 +155,7 @@ public final class MijiSearchBackend: @unchecked Sendable {
                         for (offset,record) in records.enumerated() {
                             if check() {throw CancellationError()}
                             var row=Self.row(record)
-                            guard (includeOffline || row.isOnline), inScope(row) else {continue}
+                            guard (includeOffline || row.isOnline), inScope(row, record) else {continue}
                             let state=MijiEvaluationState(confirmedTerms:confirmedTerms)
                             if try plan(Int(batch.indices[offset]),context,record,state) == .yes {
                                 if Self.ordinaryTerms(query) != nil, !matchedIDs.insert(record.file.id).inserted {continue}

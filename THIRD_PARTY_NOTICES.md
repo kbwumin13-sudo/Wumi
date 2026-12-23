@@ -30,6 +30,8 @@ SOFTWARE.
 
 ## Oil Find
 
+The 1.6.0 integration adapts retrieval, preview, filters and index maintenance from [Miji 1.5.0](https://github.com/kbwumin13-sudo/miji/tree/e000092bf45679b27b55109abc038c7b93b04ac9). See `Vendor/Miji/SEARCH_SYNC_1_5_0.json` for the source mapping.
+
 MijiCore embeds the MIT [Oil Find](https://github.com/oil-oil/oil-find) name/pinyin core (v1.6.2, commit `0fdc2f3ebd4fb08a020358503d4401fab358b026`) with Miji's local C/Swift adaptations, including name deduplication. Source, original license and upstream notes are retained in `Vendor/Miji/Vendor/OilFind/`. These sources are statically linked into Wumi and its extraction helper; Oil Find Pro is not included.
 
 MIT License

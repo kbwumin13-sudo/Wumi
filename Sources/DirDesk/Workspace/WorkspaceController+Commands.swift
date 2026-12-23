@@ -19,6 +19,7 @@ extension WorkspaceController {
             return
         }
         switch command {
+        case .commandPalette: CommandPanel.show(self)
         case .newWindow: appDelegate?.newWindow(directory: pane.currentDirectory)
         case .openSelection: open(selection, in: pane, newTab: false)
         case .invertSelection: pane.invertSelection()

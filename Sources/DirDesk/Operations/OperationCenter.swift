@@ -43,6 +43,7 @@ final class OperationCenter: ObservableObject {
         let task = Task(id: plan.id, plan: plan)
         tasks.append(task)
         let flag = task.cancelFlag
+        OperationLog.shared.begin(plan.kind == .copy ? "Copy":"Move", plan.sources, plan.destinationDirectory,id:plan.id){flag.cancel()}
         let coordinator = self.coordinator
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self, self.tasks.contains(where: { $0.id == plan.id && !$0.finished }) else { return }
@@ -50,7 +51,12 @@ final class OperationCenter: ObservableObject {
         }
         _Concurrency.Task.detached(priority: .userInitiated) { [weak self] in
             let report = await coordinator.run(plan, conflictHandler: { source, existing in
-                await MainActor.run { ConflictPrompt.ask(source: source, existing: existing) }
+                await MainActor.run {
+                    OperationLog.shared.progress(plan.id,source.lastPathComponent,waiting:true)
+                    let answer = ConflictPrompt.ask(source: source, existing: existing)
+                    OperationLog.shared.progress(plan.id,source.lastPathComponent)
+                    return answer
+                }
             }, progress: { progress in
                 Task.updateOnMain(self, id: plan.id, progress: progress)
             }, isCancelled: { flag.isCancelled })
@@ -60,7 +66,11 @@ final class OperationCenter: ObservableObject {
                     self.tasks[index].finished = true
                     self.tasks[index].report = report
                 }
-                self.tasks.removeAll { $0.finished && $0.report?.failures.isEmpty != false }
+                self.tasks.removeAll { $0.finished }
+                let failed=report.failures.map(\.source)
+                OperationLog.shared.finish(plan.id,outputs:report.createdURLs,errors:report.failures.map{$0.source.path+" · "+$0.message},cancelled:report.wasCancelled) { [weak self,weak undoManager] in
+                    self?.start(FileOperationPlan(kind:plan.kind,sources:failed,destination:plan.destinationDirectory,retainsReplacementForUndo:plan.retainsReplacementForUndo), undoManager:undoManager, completion:completion)
+                }
                 if self.tasks.isEmpty { self.progressWindow?.orderOut(nil) }
                 self.registerUndo(report, plan: plan, undoManager: undoManager)
                 completion(report)
@@ -78,6 +88,7 @@ final class OperationCenter: ObservableObject {
         let plan = FileOperationPlan(kind: .copy, sources: items, destination: destination)
         let task = Task(id: plan.id, plan: plan, activity: activity)
         tasks.append(task)
+        OperationLog.shared.begin(activity == .compress ? "Compress":"Extract",items,destination,id:plan.id){task.cancelFlag.cancel()}
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self, self.tasks.contains(where: { $0.id == plan.id && !$0.finished }) else { return }
             self.showProgressWindow()
@@ -97,6 +108,7 @@ final class OperationCenter: ObservableObject {
     fileprivate func update(_ id: UUID, progress: FileOperationProgress) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
         tasks[index].progress = progress
+        OperationLog.shared.progress(id,"\(progress.processedItemCount) / \(tasks[index].plan.sources.count) · "+(progress.currentSource?.lastPathComponent ?? ""))
     }
 
     private func registerUndo(_ report: FileOperationReport, plan: FileOperationPlan, undoManager: UndoManager?) {

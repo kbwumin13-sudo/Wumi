@@ -3,6 +3,7 @@ import MijiCore
 
 /// Query conditions and a monotonic input epoch; background executions share this identity.
 struct MijiSearchSnapshot: Equatable {
+    var refinements = Refinements()
     let generation: UInt64
     let mode: SearchMode
     let query: String
@@ -27,7 +28,7 @@ struct MijiSearchStatus {
     let error: String?
     let isLimited: Bool
 }
-enum MijiSearchFilterID: String { case kind, root, scope, sort, onlineOnly, currentFolder }
+enum MijiSearchFilterID: String { case kind, root, scope, sort, onlineOnly, currentFolder, date, size, directory, fold }
 struct MijiSearchFilter: Identifiable {
     let id: MijiSearchFilterID
     let label: String

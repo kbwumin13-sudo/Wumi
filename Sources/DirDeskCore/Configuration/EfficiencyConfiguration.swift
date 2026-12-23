@@ -132,6 +132,11 @@ public struct EfficiencyConfiguration: Codable, Equatable, Sendable {
         shortcuts = v(.shortcuts, d.shortcuts)
         secondaryShortcuts = v(.secondaryShortcuts, d.secondaryShortcuts)
         disabledShortcutCommands = v(.disabledShortcutCommands, d.disabledShortcutCommands)
+        if shortcuts[.commandPalette] == nil, secondaryShortcuts[.commandPalette] == nil,
+           !disabledShortcutCommands.contains(.commandPalette),
+           let key = ShortcutDefaults.primary[.commandPalette], !shortcuts.values.contains(key), !secondaryShortcuts.values.contains(key) {
+            shortcuts[.commandPalette] = key
+        }
         workspacePreferences = v(.workspacePreferences, d.workspacePreferences)
         enabledBuiltInTools = v(.enabledBuiltInTools, d.enabledBuiltInTools)
         toolbarCommands = v(.toolbarCommands, d.toolbarCommands)

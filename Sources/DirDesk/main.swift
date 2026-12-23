@@ -7,10 +7,18 @@ enum ProjectTrial {
     #else
     static let checking = false
     #endif
-    static let enabled = checking || Bundle.main.bundleIdentifier == "com.kbwumin13.dirdesk.r2trial"
+    #if DEBUG || WUMI_ACCEPTANCE
+    static let phaseOne = Bundle.main.bundleIdentifier == "com.kbwumin13.dirdesk.stage1check"
+    #else
+    static let phaseOne = false
+    #endif
+    static let enabled = phaseOne || checking || Bundle.main.bundleIdentifier == "com.kbwumin13.dirdesk.r2trial"
 }
 
-if ProjectTrial.enabled {
+#if DEBUG || WUMI_ACCEPTANCE
+if ProjectTrial.phaseOne {MainActor.assumeIsolated {PhaseOneFixture.prepare()}}
+#endif
+if ProjectTrial.enabled && !ProjectTrial.phaseOne {
     let root = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent(ProjectTrial.checking ? "Wumi-R2-Checks" : "Wumi-R2-Trial")
     UserDefaults.standard.set(root.path,forKey:"DirDeskApplicationSupport")
     UserDefaults.standard.register(defaults:["WumiActivityEnabled":true])

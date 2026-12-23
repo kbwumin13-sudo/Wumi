@@ -25,7 +25,10 @@ extension WorkspaceController {
             let result = Result { try ArchiveService.create(from: sources, to: destination, options: ArchiveCreationOptions(),
                                                             isCancelled: { cancel?.isCancelled ?? false }) }
             await MainActor.run {
-                if let id = activity?.id { self.appDelegate?.operations.endActivity(id) }
+                if let id = activity?.id {
+                    self.appDelegate?.operations.endActivity(id)
+                    OperationLog.shared.archive(id,result) { [weak self] in self?.createArchive(sources,destination:destination,options:ArchiveCreationOptions()) }
+                }
                 switch result {
                 case .failure(ArchiveError.cancelled):
                     self.activePane.operationMessage = nil
@@ -51,7 +54,12 @@ extension WorkspaceController {
         let url = item.url
         let activity = activity ?? appDelegate?.operations.beginActivity(.extract, items: [url], destination: target)
         let cancel = activity?.cancel
-        let finish = { [weak self] in if let id = activity?.id { self?.appDelegate?.operations.endActivity(id) } }
+        let finish: @MainActor (Result<[URL],Error>)->Void = { [weak self] result in
+            if let id=activity?.id {
+                self?.appDelegate?.operations.endActivity(id)
+                OperationLog.shared.archive(id,result){[weak self] in self?.extract(item,to:target)}
+            }
+        }
         activePane.operationMessage = L("Extracting…")
         Task.detached(priority: .userInitiated) {
             let result = Result { try ArchiveService.extractMerging(url, into: target, password: password, isCancelled: { cancel?.isCancelled ?? false }) }
@@ -59,24 +67,25 @@ extension WorkspaceController {
                 self.activePane.operationMessage = nil
                 switch result {
                 case .success(let outputs):
-                    finish()
+                    finish(result)
                     self.refreshPanes(showing: [target])
                     if let first = outputs.first, self.activePane.currentDirectory?.hasSamePath(as: target) == true {
                         self.activePane.select(urls: [first])
                     }
                     self.registerTrashUndo(outputs, name: L("Extract"))
                 case .failure(ArchiveError.encryptedArchive), .failure(ArchiveError.decryptionFailed):
+                    if let id=activity?.id { OperationLog.shared.progress(id,L("Enter Password"),waiting:true) }
                     self.askArchivePassword(for: item, retry: password != nil) { entered in
                         if let entered {
                             self.extract(item, to: destination, password: entered, activity: activity)
                         } else {
-                            finish()
+                            finish(.failure(ArchiveError.cancelled))
                         }
                     }
                 case .failure(ArchiveError.cancelled):
-                    finish()
+                    finish(result)
                 case .failure(let error):
-                    finish()
+                    finish(result)
                     // Like the original, a failed extraction is reported in the status bar, not in an alert.
                     ApplicationErrorLog.shared.record(message: item.name + ": " + Self.archiveMessage(error), source: .fileOperation)
                     self.activePane.operationResult = PaneRuntime.OperationResult(

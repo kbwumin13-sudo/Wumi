@@ -212,4 +212,20 @@ final class SearchQualityTests: XCTestCase {
         }
         XCTAssertTrue(probe.triggered);XCTAssertTrue(partial);XCTAssertEqual(callbacks,1)
     }
+
+    func testLateEvidenceDoesNotConfuseLabelNameAndBodyTerms() throws {
+        let db = try database("evidence",documents:[])
+        let record = FileRecord(rootID:"r",relativePath:"海棠.txt",name:"海棠.txt",fileExtension:"txt",kind:.document,size:8000,modified:1)
+        try db.upsertFiles([record],generation:1)
+        let pending = try XCTUnwrap(db.pendingFiles(rootID:"r",limit:1).first)
+        _ = try db.completeContent(file:pending,content:ExtractedContent(
+            text:String(repeating:"占位",count:2400)+"末尾 Café 模型",labels:["图表"]))
+        for count in [0,60,61,62,65] {
+            let negatives = (0..<count).map { "-exclude\($0)" }.joined(separator:" ")
+            let rows = try db.searchSupplementary("海棠 图表 cafe\u{301} 模型 "+negatives, options:.init(scope:.all))
+            XCTAssertEqual(rows.count,1)
+            XCTAssertTrue(rows.first?.snippet.contains("Café 模型") == true)
+            XCTAssertEqual(rows.first?.matchedIn,"文件名、正文、图片标签")
+        }
+    }
 }

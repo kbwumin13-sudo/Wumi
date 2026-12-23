@@ -23,12 +23,59 @@ enum DebugMijiRun {
                 return condition()
             }
             do {
-                try fixture(databaseURL: URL(fileURLWithPath: path))
+                // Lookup deliberately excludes the index directory. Keep the documents
+                // and the catalog in sibling directories, just like the installed app.
+                let documents=output.appendingPathComponent("files",isDirectory:true)
+                try fixture(databaseURL: URL(fileURLWithPath: path),folder:documents)
                 let service = LightningSearchService.shared
                 let early=MijiSearchModel();early.scope = .content;early.setSearchVisible(true);early.query="ORIGINAL_BODY_TOKEN"
                 check("content query before host ready resumes without typing", await wait {early.hits.contains {$0.file.name=="Wumi-note.txt"} && !early.searching})
                 early.setSearchVisible(false)
                 check("shared index loaded", await wait { service.engine != nil })
+                let probe = MijiSearchModel()
+                probe.previewMode = .shown
+                probe.setSearchVisible(true)
+                probe.scope = .content
+                probe.query = "\"Not yet in the content index\""
+                // Exercise the initial roots refresh while the query is still pending.
+                probe.refresh()
+                let settled = await wait { !probe.searching && probe.lookupStatus == nil && probe.hits.contains { $0.id < 0 } }
+                let temporary = probe.hits.filter { $0.id < 0 }
+                check("1.5 sparse local lookup and line",settled && temporary.contains{$0.file.name=="unindexed-false.txt" && $0.temporaryLine == 2},"temporary=\(temporary.count), line=\(temporary.first?.temporaryLine ?? -1), limited=\(probe.searchLimited)")
+                let reader150 = try SearchDatabase(url:URL(fileURLWithPath:path),readOnly:true)
+                if let hit=temporary.first(where:{$0.file.name=="unindexed-false.txt"}) {
+                    let stored=try reader150.storedContent(fileID:-hit.id)
+                    check("1.5 temporary hits do not persist",stored==nil)
+                    probe.selectFile(hit.id)
+                    check("1.5 temporary preview",await wait {probe.previewText.contains("Not yet") && probe.previewLine==2})
+                    probe.scope = .name
+                    check("1.5 changed query invalidates temporary action",!probe.isCurrentResult(hit))
+                }
+                probe.context=documents.appendingPathComponent("Folder")
+                probe.currentFolderOnly=true
+                probe.scope = .content
+                check("1.5 current folder never leaks sibling text",await wait{ !probe.searching && probe.lookupStatus==nil && probe.hits.isEmpty })
+                probe.currentFolderOnly=false
+                probe.scope = .name;probe.query="scope"
+                if let localRoot=try reader150.roots().first(where:{$0.id=="local"}) {probe.restrictDirectory(root:localRoot,path:"Folder")}
+                probe.refinements.size = .small;probe.refinements.fold=true
+                check("1.5 exact directory before limit",await wait { !probe.searching && probe.hits.map(\.file.name)==["scope-inside.txt"] })
+                let saved150=probe.savedSearches
+                probe.saveCurrent()
+                if let rule=SavedSearch.load().first {
+                    probe.resetInterfaceFilters();probe.query="unrelated"
+                    probe.restore(rule)
+                    check("1.5 saved conditions restored",await wait{!probe.searching && probe.refinements.fold && probe.refinements.size == .small && probe.hits.map(\.file.name)==["scope-inside.txt"]})
+                }
+                probe.savedSearches=saved150
+                probe.resetInterfaceFilters()
+                probe.scope = .content; probe.refinements.fold=true; probe.query="WUMI_FOLD_TWO"
+                check("1.5 duplicate body folding",await wait{!probe.searching && probe.hits.count==1 && probe.foldedCount==1})
+                probe.refinements.fold=false
+                check("1.5 unfolding keeps both originals",await wait{!probe.searching && probe.hits.count==2})
+                probe.scope = .content;probe.query="\"Not yet in the content index\""
+                probe.setSearchVisible(false)
+                check("1.5 closed session cancels lookup",probe.lookupStatus==nil && probe.hits.isEmpty)
                 let model = MijiSearchModel()
                 model.setSearchVisible(true)
                 @MainActor func search(_ text: String) async -> [SearchHit] {
@@ -136,7 +183,7 @@ enum DebugMijiRun {
                 model.scope = .name
                 model.sort = .size
                 check("size sorting", await search("proof").map(\.file.size) == [400, 300, 200])
-                model.context = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("files/Folder")
+                model.context = documents.appendingPathComponent("Folder")
                 model.currentFolderOnly = true
                 let scoped = await search("scope")
                 check("folder boundary excludes sibling paths", scoped.map(\.file.name) == ["scope-inside.txt"],
@@ -447,7 +494,7 @@ enum DebugMijiRun {
                         check("unindexed \(ext) \(failed) original stays unchanged", try Data(contentsOf:URL(fileURLWithPath:before.path))==original)
                     }
                 }
-                let nativeOriginal=URL(fileURLWithPath:path).deletingLastPathComponent().appendingPathComponent("files/unindexed-false.txt")
+                let nativeOriginal=documents.appendingPathComponent("unindexed-false.txt")
                 let scratchSessions=WorkspaceSessionStore(directory:output.deletingLastPathComponent().appendingPathComponent("preview-close-sessions"))
                 func previewContainer(in view:NSView)->MijiQuickLookContainer? {
                     if let found=view as? MijiQuickLookContainer {return found}
@@ -554,9 +601,8 @@ enum DebugMijiRun {
         }
     }
 
-    private static func fixture(databaseURL: URL) throws {
+    private static func fixture(databaseURL: URL,folder:URL) throws {
         let db = try SearchDatabase(url: databaseURL)
-        let folder = databaseURL.deletingLastPathComponent().appendingPathComponent("files")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try db.saveRoot(IndexedRoot(id: "local", path: folder.path, name: "本地测试"))
         try db.saveRoot(IndexedRoot(id: "offline", path: "/Volumes/Wumi-Miji-Offline", name: "离线测试", isExternal: true, isOnline: false))
@@ -584,6 +630,16 @@ enum DebugMijiRun {
             }
         }
 
+        for name in ["fold-A.txt","fold-B.txt"] {
+            let target=folder.appendingPathComponent(name)
+            try Data("WUMI_FOLD_TWO".utf8).write(to:target)
+            let sig=try FileSignature.read(target)
+            let file=FileRecord(rootID:"local",relativePath:name,name:name,fileExtension:"txt",kind:.document,size:sig.size,modified:sig.modified,inode:sig.inode)
+            try db.upsertFiles([file],generation:1)
+            if let stored=try db.inspectedFile(rootID:"local",path:name){
+                _=try db.completeContent(file:stored,content:ExtractedContent(text:"WUMI_FOLD_TWO"))
+            }
+        }
         for ext in ["txt","md"] {
             for failed in [false,true] {
                 let name="unindexed-\(failed).\(ext)",url=folder.appendingPathComponent("unindexed-\(failed).\(ext)")

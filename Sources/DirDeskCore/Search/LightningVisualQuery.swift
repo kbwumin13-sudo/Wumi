@@ -5,7 +5,7 @@ import Foundation
 // name become an escaped `regex:` instead of pattern syntax.
 
 /// One calendar day chosen in the visual filters, written as `YYYY-MM-DD`.
-public struct LightningVisualDay: Hashable, Comparable, Sendable {
+public struct LightningVisualDay: Hashable, Comparable, Codable, Sendable {
     public var year: Int
     public var month: Int
     public var day: Int
@@ -34,12 +34,12 @@ public struct LightningVisualDay: Hashable, Comparable, Sendable {
 }
 
 /// What the search text is matched against ("Match": Name or File Contents).
-public enum LightningVisualTextTarget: String, CaseIterable, Sendable {
+public enum LightningVisualTextTarget: String, CaseIterable, Codable, Sendable {
     case name, contents
 }
 
 /// Choices of the Kind filter, in menu order. An item matches when it is any of the selected kinds.
-public enum LightningVisualKind: String, CaseIterable, Sendable {
+public enum LightningVisualKind: String, CaseIterable, Codable, Sendable {
     case file, image, video, audio, document, pdf, spreadsheet, presentation, archive, code, application, folder
 
     /// The `type:` value, or nil for applications, which compile to `ext:app`.
@@ -62,7 +62,7 @@ public enum LightningVisualKind: String, CaseIterable, Sendable {
 }
 
 /// Presets of the modification-date filter.
-public enum LightningVisualDatePreset: String, CaseIterable, Sendable {
+public enum LightningVisualDatePreset: String, CaseIterable, Codable, Sendable {
     case any, today, yesterday, pastWeek, pastMonth, thisYear, custom
 
     public var keyword: String? {
@@ -79,11 +79,11 @@ public enum LightningVisualDatePreset: String, CaseIterable, Sendable {
 
 // MARK: - Advanced conditions
 
-public enum LightningConditionValueKind: Sendable {
+public enum LightningConditionValueKind: Codable, Sendable {
     case text, extensions, size, date, folder
 }
 
-public enum LightningConditionField: String, CaseIterable, Sendable {
+public enum LightningConditionField: String, CaseIterable, Codable, Sendable {
     case name, contents, size, created, modified, `extension`, folder, tag, regex
 
     public var comparisons: [LightningConditionComparison] {
@@ -112,12 +112,12 @@ public enum LightningConditionField: String, CaseIterable, Sendable {
 
 /// Comparisons of the condition builder. Dates read `greater` as after, `less` as before, `atLeast` as on or
 /// after and `atMost` as on or before the chosen day.
-public enum LightningConditionComparison: String, CaseIterable, Sendable {
+public enum LightningConditionComparison: String, CaseIterable, Codable, Sendable {
     case contains, equals, starts, ends, greater, less, atLeast, atMost, between, descendants, children, directFiles
 }
 
 /// Decimal units, as in the expression language (1 KB = 1000 bytes).
-public enum LightningVisualSizeUnit: String, CaseIterable, Sendable {
+public enum LightningVisualSizeUnit: String, CaseIterable, Codable, Sendable {
     case bytes = "B", kilobytes = "KB", megabytes = "MB", gigabytes = "GB", terabytes = "TB"
 
     var multiplier: Double {
@@ -131,7 +131,7 @@ public enum LightningVisualSizeUnit: String, CaseIterable, Sendable {
     }
 }
 
-public struct LightningCondition: Identifiable, Hashable, Sendable {
+public struct LightningCondition: Identifiable, Hashable, Codable, Sendable {
     public var id: UUID
     /// Disabled conditions stay in the builder but are left out of the search.
     public var isEnabled: Bool
@@ -181,7 +181,7 @@ public struct LightningCondition: Identifiable, Hashable, Sendable {
     }
 }
 
-public enum LightningConditionNode: Identifiable, Hashable, Sendable {
+public enum LightningConditionNode: Identifiable, Hashable, Codable, Sendable {
     case condition(LightningCondition)
     case group(LightningConditionGroup)
 
@@ -194,7 +194,7 @@ public enum LightningConditionNode: Identifiable, Hashable, Sendable {
 }
 
 /// A condition group. The root group is level 1; nested groups go down to `maximumLevel`.
-public struct LightningConditionGroup: Identifiable, Hashable, Sendable {
+public struct LightningConditionGroup: Identifiable, Hashable, Codable, Sendable {
     public static let maximumConditions = 32
     public static let maximumLevel = 4
 
@@ -387,7 +387,7 @@ public struct LightningVisualCompilation: Equatable, Sendable {
     }
 }
 
-public struct LightningVisualQuery: Hashable, Sendable {
+public struct LightningVisualQuery: Hashable, Codable, Sendable {
     /// Search words; each one must appear in the name (or the file contents). Double quotes keep a phrase together.
     public var text: String
     public var textTarget: LightningVisualTextTarget

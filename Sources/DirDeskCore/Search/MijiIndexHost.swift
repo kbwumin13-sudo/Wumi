@@ -149,6 +149,13 @@ public final class MijiIndexHost: @unchecked Sendable {
         },completion:completion)
     }
 
+    public func retryContent(_ file: FileRecord?, completion: @escaping (Error?) -> Void) {
+        guard !readOnly, let service else { completion(SearchDatabaseError(message:"索引尚未就绪或只读"));return }
+        service.mutate({ db in
+            guard try db.retryExtraction(file) > 0 else {throw SearchDatabaseError(message:"没有可重试的文件，或文件已更改")}
+        },completion:completion)
+    }
+
     public func rebuildIndex() {guard !readOnly else {return};engine.discardTemporaryIndexes();service?.requestScan()}
 
     /// Join scanner, content workers and name-cache writes before releasing the lease.

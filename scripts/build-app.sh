@@ -6,15 +6,18 @@ set -euo pipefail
 cd "${0:A:h}/.."
 
 CONFIG="${1:-release}"
-VERSION="${DIRDESK_VERSION:-1.5.0}"
+VERSION="${DIRDESK_VERSION:-1.6.0}"
 BUILD_NUMBER="${DIRDESK_BUILD:-$(date +%Y%m%d%H%M)}"
 
 build_flags=()
+if [[ -n "${WUMI_BUILD_SCRATCH:-}" ]]; then
+  build_flags+=(--scratch-path "$WUMI_BUILD_SCRATCH")
+fi
 if [[ "${WUMI_ACCEPTANCE:-0}" == 1 ]]; then
   build_flags+=(-Xswiftc -DWUMI_ACCEPTANCE)
 fi
 swift build -c "$CONFIG" --product DirDesk "${build_flags[@]}"
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+BIN_DIR="$(swift build -c "$CONFIG" "${build_flags[@]}" --show-bin-path)"
 swift build --package-path Vendor/Miji -c "$CONFIG" --product miji-extract
 MIJI_BIN_DIR="$(swift build --package-path Vendor/Miji -c "$CONFIG" --show-bin-path)"
 

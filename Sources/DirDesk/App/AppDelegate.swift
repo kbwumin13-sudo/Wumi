@@ -76,6 +76,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             NSUpdateDynamicServices()
             restoreOrOpenWindows()
         }
+        #if DEBUG || WUMI_ACCEPTANCE
+        if ProjectTrial.phaseOne, let controller=activeController {
+            Task { @MainActor in await PhaseOneFixture.start(controller) }
+        }
+        #endif
         installKeyMonitor()
         StatusItemController.shared.install(delegate: self)
         ActivityCenter.shared.restart()
@@ -330,6 +335,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         guard let controller = activeController else {
             return menuItem.action == #selector(newWindowAction(_:)) || menuItem.action == #selector(showSettingsAction(_:))
+        }
+        if menuItem.action == #selector(togglePair(_:)) || menuItem.action == #selector(comparePair(_:)) {
+            if menuItem.action == #selector(togglePair(_:)) {
+                menuItem.title = controller.model.activeTab.pair == nil ? L("Link Panes"):L("Unlink Panes")
+            }
+            return controller.model.activeTab.directoryPair != nil
         }
         if menuItem.action == #selector(performShortcutCommand(_:)), let raw = menuItem.representedObject as? String,
            let command = ShortcutCommand(rawValue: raw) {

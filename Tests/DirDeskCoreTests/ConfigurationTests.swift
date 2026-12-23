@@ -12,7 +12,8 @@ final class ConfigurationTests: XCTestCase {
         let configuration = try JSONDecoder().decode(EfficiencyConfiguration.self, from: fixture("original-efficiency-configuration"))
         XCTAssertEqual(configuration.schemaVersion, 32)
         XCTAssertEqual(configuration.contextMenuCommands, ContextMenuCommand.finderStylePreset)
-        XCTAssertEqual(configuration.shortcuts.count, 35)
+        XCTAssertEqual(configuration.shortcuts.filter { $0.key != .commandPalette }.count, 35)
+        XCTAssertEqual(configuration.shortcuts[.commandPalette], ShortcutBinding([.cmd,.shift], "p"))
         XCTAssertEqual(configuration.shortcuts, ShortcutDefaults.primary)
         XCTAssertEqual(configuration.toolbarCommands, ToolbarCommand.defaultToolbar)
         XCTAssertEqual(Set(configuration.enabledBuiltInTools), Set(BuiltInToolID.allCases))
@@ -24,6 +25,16 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(configuration.fileTemplates.map(\.fileNamePattern),
                        ["Untitled.md", "Untitled.txt", "Untitled.json", "Untitled.docx", "Untitled.xlsx", "Untitled.pptx", "Untitled.csv"])
         XCTAssertEqual(configuration.fileTemplates.first { $0.builtInKind == .jsonFile }?.contents, "{\n}\n")
+    }
+
+    func testPalettePreservesUserBinding() throws {
+        var original = EfficiencyConfiguration()
+        original.shortcuts.removeValue(forKey: .commandPalette)
+        let binding = ShortcutBinding([.cmd,.shift], "p")
+        original.secondaryShortcuts[.copyPath] = binding
+        let restored = try JSONDecoder().decode(EfficiencyConfiguration.self, from: JSONEncoder().encode(original))
+        XCTAssertNil(restored.shortcuts[.commandPalette])
+        XCTAssertEqual(restored.shortcutTable.command(for: binding), .copyPath)
     }
 
     func testEncodesShortcutsAsFlatArrayLikeOriginal() throws {

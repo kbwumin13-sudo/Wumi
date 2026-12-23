@@ -172,6 +172,7 @@ final class PaneRuntime: ObservableObject, Identifiable {
     var requestScrollRestore: (() -> Void)?
     var onStateChange: (() -> Void)?
     var onSelectionChange: (() -> Void)?
+    var onVisit: ((PaneRuntime)->Void)?
     var onDirectoriesChanged: (() -> Void)?
 
     init(state: BrowserPaneState) {
@@ -288,6 +289,7 @@ final class PaneRuntime: ObservableObject, Identifiable {
         searchText = ""
         renamingID = nil
         load()
+        onVisit?(self)
         onStateChange?()
         onDirectoriesChanged?()
     }

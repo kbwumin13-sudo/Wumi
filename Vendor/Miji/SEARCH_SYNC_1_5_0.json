@@ -1,0 +1,112 @@
+{
+  "source": "https://github.com/kbwumin13-sudo/miji",
+  "ref": "v1.5.0",
+  "commit": "e000092bf45679b27b55109abc038c7b93b04ac9",
+  "sources": {
+    "Sources/MijiCore/ContentCodec.swift": {
+      "sha256": "17c28db1eeeef9de12bb75abfa64f98965559309b1cb43bd0a3abbee421e7a93",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/ContentCodec.swift",
+      "wumiSHA256": "1619d13561359689345352ac2d041a889150582a63fedde812741be6d9565867"
+    },
+    "Sources/MijiCore/ContentIndexPolicy.swift": {
+      "sha256": "b88d61b02187678342559446b201c7321572f6cc9dfaab87254e5e70193c33b3",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/ContentIndexPolicy.swift",
+      "wumiSHA256": "b88d61b02187678342559446b201c7321572f6cc9dfaab87254e5e70193c33b3"
+    },
+    "Sources/MijiCore/ContentLookup.swift": {
+      "sha256": "8c077be042a489b52d8d4ed92e2bea91ca29a703fd8d1903ca188744c160a251",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/ContentLookup.swift",
+      "wumiSHA256": "f58d5dae733351594b2082e6032cb6bd0190120eb09f00f145a26df1146d971e"
+    },
+    "Sources/MijiCore/Extraction/ContentExtractor.swift": {
+      "sha256": "9baad870cd77966fb0c7911d8b420e82ebaad61931e2dd2c93dd100746a3bfc1",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/Extraction/ContentExtractor.swift",
+      "wumiSHA256": "9baad870cd77966fb0c7911d8b420e82ebaad61931e2dd2c93dd100746a3bfc1"
+    },
+    "Sources/MijiCore/FileScanner.swift": {
+      "sha256": "fbbacde87f2122ce48e12612005543d5f4149dcd4dbc7d419e01bb7af2487b05",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/FileScanner.swift",
+      "wumiSHA256": "0a98751666df732822ca26ee270f10864fc34f6e59e7583ec6b04c97f179f6dc"
+    },
+    "Sources/MijiCore/IndexMaintenance.swift": {
+      "sha256": "2cf52ce8f04ad8520546e332edde9e9e57c8c0140d06ec2cc740adb0597d665f",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/IndexMaintenance.swift",
+      "wumiSHA256": "2cf52ce8f04ad8520546e332edde9e9e57c8c0140d06ec2cc740adb0597d665f"
+    },
+    "Sources/MijiCore/IndexService.swift": {
+      "sha256": "61621ace4819c18d65ad93f6a9780ccd1a5acaa435c8261f9f8e7c658c304c19",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/IndexService.swift",
+      "wumiSHA256": "05c73d4c5e36f3e887365da19f714d0b8bdffb887d77dcf7c646f9c4a99b3635"
+    },
+    "Sources/MijiCore/Models.swift": {
+      "sha256": "5f20b2c0c8728774249115dd342f8740080ad502617464ece992581e01f318e7",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/Models.swift",
+      "wumiSHA256": "0167e333caff94216de50019f38b984cf4eec16001414ab03e2e16b3e381d584"
+    },
+    "Sources/MijiCore/NameSearchEngine.swift": {
+      "sha256": "b77786bc2e0f00cf8e065c5b9103db1d97870d665c9c0fd313d341948b803b94",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/NameSearchEngine.swift",
+      "wumiSHA256": "549a3ede4a01561251a68ed8f9f41dce086e89d84e15e218d59ceba2ee946a6a"
+    },
+    "Sources/MijiCore/SearchDatabase.swift": {
+      "sha256": "06cfa5ebe400d6d03b44dcdccd07d7520d9332c94cfa7474bfce0ceda14a23ab",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/SearchDatabase.swift",
+      "wumiSHA256": "45f5deff8f419d98a7f7fc709a0c0a7cd4c45289520ca28e8ebd81c0798fec3e"
+    },
+    "Sources/MijiCore/SearchTools.swift": {
+      "sha256": "8cb627f282e47b578987dff2886da64240c365c5106db32ddf56e90e658247f0",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/SearchTools.swift",
+      "wumiSHA256": "8cb627f282e47b578987dff2886da64240c365c5106db32ddf56e90e658247f0"
+    },
+    "Tests/MijiCoreTests/ContentMaintenanceTests.swift": {
+      "sha256": "49794a00775019a560b99432ae8a8c6eb907aab5d40ebd5a955e7e5ea9615c33",
+      "wumiPath": "Vendor/Miji/Tests/MijiCoreTests/ContentMaintenanceTests.swift",
+      "wumiSHA256": "46421e8ad923afd2a83e4bd3a4f0b2656f396115081f3550269d1d7d12dc0f1e"
+    },
+    "Tests/MijiCoreTests/SearchQualityTests.swift": {
+      "sha256": "1c02b3116d6f7a67241879f99fb40d4c0d4ca9967bb0e77dedb514b425fbbcd1",
+      "wumiPath": "Vendor/Miji/Tests/MijiCoreTests/SearchQualityTests.swift",
+      "wumiSHA256": "1c02b3116d6f7a67241879f99fb40d4c0d4ca9967bb0e77dedb514b425fbbcd1"
+    },
+    "Tests/MijiCoreTests/SearchToolsTests.swift": {
+      "sha256": "2d8cf03a54bcd3db812b0f09ee895d327b6e78079048721741dfa8183670abc1",
+      "wumiPath": "Vendor/Miji/Tests/MijiCoreTests/SearchToolsTests.swift",
+      "wumiSHA256": "2d8cf03a54bcd3db812b0f09ee895d327b6e78079048721741dfa8183670abc1"
+    },
+    "Sources/MijiCore/FileSignature.swift": {
+      "sha256": "53403094aaf0a0b7bdd696c63257cf5587c0ed1784e833fa9b3a0ecbde3af4b6",
+      "wumiPath": "Vendor/Miji/Sources/MijiCore/FileSignature.swift",
+      "wumiSHA256": "f5c91148f1289b7563dad785a384d118c1896c46f3e378fe6c5ed0152bc5af69"
+    },
+    "Sources/MijiApp/AppModel.swift": {
+      "sha256": "7b1fb6ac91d44e17a8b4312cd9c1029e24e7a707640c1c098185c0e75b3e030f",
+      "wumiPath": "Sources/DirDesk/Search/MijiSearchModel.swift",
+      "wumiSHA256": "239578c41c950188be2613ab17857ace660b6176e79ae0ce8431bb1020a10194"
+    },
+    "Sources/MijiApp/MainView.swift": {
+      "sha256": "c8d2a7be89790a8835ccb692d697fabd53b8a2ab76fb7b276eafc1dd4a18c96e",
+      "wumiPath": "Sources/DirDesk/Search/Miji140/MainView.swift",
+      "wumiSHA256": "abf10535e024c4c6ecc2fc33cdc889dd0b9a7ff094f1cf7e32ec6e5026671894"
+    },
+    "Sources/MijiApp/ResultPreviewPane.swift": {
+      "sha256": "04a1e82c2d9a40877707d1698a1efe221c6edbe04fbe9b9619f77ea8c5a61bd4",
+      "wumiPath": "Sources/DirDesk/Search/Miji140/ResultPreviewPane.swift",
+      "wumiSHA256": "a60b2793c064a95e83433716274ad674b642e7fc1a1caeed8bafb02e13636ab6"
+    },
+    "Sources/MijiApp/SearchActions.swift": {
+      "sha256": "e15ad7fd67afa79f093bf31dc32d5f29d699f55bfe0b782cf3dbe1af05300a20",
+      "wumiPath": "Sources/DirDesk/Search/Miji140/SearchActions.swift",
+      "wumiSHA256": "71ffa8eba1f13531d3c2083110a94510392a8139aacdb82fd206db5d6d2d1821"
+    },
+    "Sources/MijiApp/SearchRefinements.swift": {
+      "sha256": "8a99c249fa46c7a134b30cd5cee00c8ad871fcca934ed9956a711ee3b1730a34",
+      "wumiPath": "Sources/DirDesk/Search/Miji140/SearchRefinements.swift",
+      "wumiSHA256": "06b4b36b5da8ccd992688ac8c6a2e7f05dfff1d9c9c48a7228a790de6bee66dd"
+    },
+    "Sources/MijiApp/SettingsView.swift": {
+      "sha256": "712602246409f497fec447968ef3c8832afd231298d0ebff65a56b41448e21a0",
+      "wumiPath": "Sources/DirDesk/Search/LightningSearchSettingsPane.swift",
+      "wumiSHA256": "eb8e34d16aed26f2d1adb830c88cc834e3d1d99c46272316f964ed433feceead"
+    }
+  }
+}

@@ -52,6 +52,21 @@ final class GlobalSearchController: NSObject, ObservableObject, NSWindowDelegate
         if panel?.isVisible == true, panel?.isKeyWindow == true, panel?.isDismissing == false { hide() } else { show() }
     }
 
+    var currentQuery:String { model?.query ?? "" }
+    func lookupFile(_ url:URL,query:String){
+        let alert=NSAlert()
+        alert.messageText="仅查这一次"
+        alert.informativeText=url.lastPathComponent
+        let field=NSTextField(string:currentQuery.isEmpty ? query : currentQuery)
+        field.placeholderString="输入正文关键词"
+        field.frame=NSRect(x:0,y:0,width:310,height:26)
+        alert.accessoryView=field;alert.window.initialFirstResponder=field
+        alert.addButton(withTitle:"查询");alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn,!field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+        show()
+        model?.lookupOnce(url,query:field.stringValue)
+    }
+
     func show(scope: URL? = nil) {
         lastSummon = .now
         if panel?.isVisible != true {

@@ -197,6 +197,10 @@ enum MainMenuBuilder {
 
         // Window
         let windowMenu = NSMenu(title: L("Window"))
+        windowMenu.addItem(command(L("Command Palette"),.commandPalette))
+        windowMenu.addItem(action(L("Link Panes"), #selector(AppDelegate.togglePair(_:)),target:delegate))
+        windowMenu.addItem(action(L("Compare Folders"), #selector(AppDelegate.comparePair(_:)),target:delegate))
+        windowMenu.addItem(action(L("File Operations"), #selector(AppDelegate.showOperationLog(_:)), target: delegate))
         windowMenu.addItem(action(L("Minimize"), #selector(NSWindow.performMiniaturize(_:)), key: "m"))
         windowMenu.addItem(action(L("Zoom"), #selector(NSWindow.performZoom(_:))))
         windowMenu.addItem(.separator())

@@ -415,6 +415,7 @@ struct Miji140SearchView: View {
                         Text("大小").tag(SearchSort.size)
                     }
                 }
+                MijiRefinementMenu(model:model)
                 Picker("预览栏", selection: $model.previewMode) {
                     ForEach(MijiSearchPreviewMode.allCases) { Text($0.title).tag($0) }
                 }
@@ -561,7 +562,10 @@ struct Miji140SearchView: View {
         case .sort: return "arrow.up.arrow.down"
         case .onlineOnly: return "externaldrive.badge.checkmark"
         case .kind: return model.kind?.symbol ?? "doc"
-        case .currentFolder: return "folder"
+        case .currentFolder, .directory: return "folder"
+        case .date: return "calendar"
+        case .size: return "internaldrive"
+        case .fold: return "square.stack"
         }
     }
 
@@ -584,6 +588,7 @@ struct Miji140SearchView: View {
                 }
             }
             Divider()
+            MijiRefinementMenu(model:model)
             Button("重置界面筛选") { model.resetInterfaceFilters() }.disabled(model.activeFilters.isEmpty)
         } label: {
             filterLabel("筛选", symbol: "line.3.horizontal.decrease", active: active)
@@ -708,6 +713,7 @@ struct Miji140SearchView: View {
     }
 
     private var emptyTitle: String {
+        if model.lookupStatus != nil {return "正在搜索…"}
         switch model.searchStatus.phase {
         case .searching, .supplementing: return "正在搜索…"
         case .failed: return "未能完成搜索"
@@ -717,6 +723,7 @@ struct Miji140SearchView: View {
     }
 
     private var emptyDetail: String {
+        if let status=model.lookupStatus {return status}
         switch model.searchStatus.phase {
         case .searching, .supplementing: return model.browsingRecent ? "正在读取最近使用的文件" : "正在查找文件名与已索引内容"
         case .failed: return model.searchStatus.error ?? "请稍后重试。"
@@ -749,6 +756,13 @@ struct Miji140SearchView: View {
                 Button("复制文件") { model.selectedID = hit.id; model.performFileAction(.copyReference, hit: hit, snapshot: snapshot) }.disabled(!hit.root.isOnline)
                 Button("复制路径") { model.selectedID = hit.id; model.performFileAction(.copyPath, hit: hit, snapshot: snapshot) }
                 Divider()
+                if hit.id > 0 {
+                    Button("仅在所在文件夹中搜索") {
+                        guard model.isCurrentResult(hit,snapshot:snapshot) else {return}
+                        model.restrictDirectory(root:hit.root,path:(hit.file.relativePath as NSString).deletingLastPathComponent)
+                    }
+                    if hit.file.contentCandidate { Button("检查此文件的索引…"){model.inspectResult(hit)} }
+                }
                 Menu("Wumi") {
                     Button("在 Wumi 中定位") { model.performFileAction(.reveal, hit: hit, snapshot: snapshot) }
                     Button("查看已索引内容") {
@@ -770,6 +784,7 @@ struct Miji140SearchView: View {
     // MARK: - Status Bar (Active Search Only)
 
     private var statusText: String {
+        if let status=model.lookupStatus {return status}
         let status = model.searchStatus
         switch status.phase {
         case .searching: return "正在搜索…"
@@ -794,7 +809,8 @@ struct Miji140SearchView: View {
     }
 
     private var indexSymbol: String? {
-        model.paused ? "pause.circle" : model.progress.busy ? "arrow.triangle.2.circlepath" : nil
+        if model.lookupStatus != nil {return nil}
+        return model.paused ? "pause.circle" : model.progress.busy ? "arrow.triangle.2.circlepath" : nil
     }
 
     private var footer: some View {
@@ -823,7 +839,7 @@ struct Miji140SearchView: View {
         let status = model.searchStatus
         let spoken = [statusText, timingText].compactMap { $0 }.joined(separator: "，")
         return HStack(spacing: 6) {
-            if status.phase == .searching || status.phase == .supplementing {
+            if status.phase == .searching || status.phase == .supplementing || model.lookupStatus != nil {
                 ProgressView().controlSize(.mini).frame(width: 12, height: 12)
             } else if status.phase == .failed || status.isLimited {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
